@@ -142,20 +142,16 @@ function traceHeartPath(
 }
 
 /**
- * Generates high-resolution celestial 2K texture for "MĐ ♡ BA"
- * rendered with shooting-star luminous filaments and cosmic stardust.
+ * Renders celestial 2K texture for "MĐ ♡ BA"
+ * with shooting-star luminous filaments and cosmic stardust.
  */
-function createMeteorTextCanvas(): HTMLCanvasElement {
-  const canvas = document.createElement('canvas');
-  canvas.width = 2048;
-  canvas.height = 640;
+function renderHeartMeteorCanvas(canvas: HTMLCanvasElement): void {
   const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
+  if (!ctx) return;
 
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
   const cx = 1024;
-  const cy = 320;
   const textBaselineY = 372;
   const fontStyle = "italic 700 178px 'Cormorant Garamond', 'Cinzel', 'Playfair Display', serif";
 
@@ -274,34 +270,66 @@ function createMeteorTextCanvas(): HTMLCanvasElement {
     ctx.arc(rX, rY, rSize, 0, Math.PI * 2);
     ctx.fill();
   }
+}
 
+function createMeteorTextCanvas(): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = 2048;
+  canvas.height = 640;
+  renderHeartMeteorCanvas(canvas);
   return canvas;
 }
 
 /**
- * Generates high-resolution celestial 3K texture for the romantic quote:
+ * Renders high-resolution celestial texture for the romantic quote:
  * "My night has become a sunny dawn because of you."
- * Rendered in 2 balanced lines with font size 178px matching the front text "MĐ ♡ BA".
+ * Auto-fits the font size inside safe horizontal margins so glow, italic overhang,
+ * and both ends of every line are never clipped regardless of active font metrics.
  */
-function createQuoteMeteorTextCanvas(): HTMLCanvasElement {
-  const canvas = document.createElement('canvas');
-  canvas.width = 3072;
-  canvas.height = 1024;
+function renderQuoteMeteorCanvas(canvas: HTMLCanvasElement): void {
   const ctx = canvas.getContext('2d');
-  if (!ctx) return canvas;
+  if (!ctx) return;
 
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  const cx = 1536;
+  const cx = canvas.width * 0.5;
+  const cy = canvas.height * 0.5;
   const line1 = 'My night has become a sunny dawn';
   const line2 = 'because of you.';
-  const line1Y = 430;
-  const line2Y = 680;
-  const fontStyle = "italic 700 178px 'Cormorant Garamond', 'Revival 555', 'Playfair Display', Georgia, serif";
 
-  ctx.font = fontStyle;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'alphabetic';
+
+  const buildFont = (size: number) =>
+    `italic 700 ${size}px 'Cormorant Garamond', 'Revival 555', 'Playfair Display', Georgia, serif`;
+
+  // Keep >= 180px horizontal safe zone on both sides for stroke, shadowBlur=40 halo, and stardust
+  const safeMarginX = 180;
+  const maxHalfSpan = cx - safeMarginX;
+  const measureHalfSpan = (text: string) => {
+    const m = ctx.measureText(text);
+    return Math.max(
+      m.width * 0.5,
+      m.actualBoundingBoxLeft || 0,
+      m.actualBoundingBoxRight || 0,
+    );
+  };
+
+  let fontSize = 178;
+  ctx.font = buildFont(fontSize);
+  let widestHalf = Math.max(measureHalfSpan(line1), measureHalfSpan(line2));
+  if (widestHalf > maxHalfSpan) {
+    fontSize = Math.floor(fontSize * (maxHalfSpan / widestHalf));
+    ctx.font = buildFont(fontSize);
+    while (fontSize > 48 && Math.max(measureHalfSpan(line1), measureHalfSpan(line2)) > maxHalfSpan) {
+      fontSize -= 2;
+      ctx.font = buildFont(fontSize);
+    }
+  }
+
+  const scale = fontSize / 178;
+  const line1Y = cy - 105 * scale;
+  const line2Y = cy + 145 * scale;
 
   // Helper to execute drawing commands across both lines for each luminous glow pass
   const executePathPass = (
@@ -310,10 +338,10 @@ function createQuoteMeteorTextCanvas(): HTMLCanvasElement {
     strokeColor: string,
     lineWidth: number,
   ) => {
-    ctx.shadowBlur = blur;
+    ctx.shadowBlur = blur * scale;
     ctx.shadowColor = shadowColor;
     ctx.strokeStyle = strokeColor;
-    ctx.lineWidth = lineWidth;
+    ctx.lineWidth = lineWidth * scale;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
 
@@ -334,7 +362,7 @@ function createQuoteMeteorTextCanvas(): HTMLCanvasElement {
   executePathPass(4, 'rgba(255, 255, 255, 1.0)', '#ffffff', 2.8);
 
   // Soft luminous fill for crisp legibility
-  ctx.shadowBlur = 18;
+  ctx.shadowBlur = 18 * scale;
   ctx.shadowColor = 'rgba(255, 200, 225, 0.52)';
   ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
   ctx.fillText(line1, cx, line1Y);
@@ -362,17 +390,17 @@ function createQuoteMeteorTextCanvas(): HTMLCanvasElement {
   // Meteor Tails streaming diagonally from key letters
   const tailSpecs: Array<[number, number, number, number, number]> = [
     // Line 1: "My night has become a sunny dawn"
-    [charPos1(0) + 24,  line1Y - 110, 85, 3.2, 0.88],  // Apex of 'M' in My
-    [charPos1(4) + 18,  line1Y - 105, 75, 2.8, 0.82],  // Top of 'h' in night
-    [charPos1(7) + 16,  line1Y - 88,  65, 2.5, 0.76],  // Cross of 't' in night
-    [charPos1(13) + 18, line1Y - 108, 78, 2.9, 0.84],  // Top of 'b' in become
-    [charPos1(22) + 16, line1Y - 95,  70, 2.6, 0.80],  // Crest of 's' in sunny
-    [charPos1(28) + 20, line1Y - 112, 88, 3.4, 0.90],  // Top of 'd' in dawn
+    [charPos1(0) + 24 * scale,  line1Y - 110 * scale, 85 * scale, 3.2 * scale, 0.88],  // Apex of 'M' in My
+    [charPos1(4) + 18 * scale,  line1Y - 105 * scale, 75 * scale, 2.8 * scale, 0.82],  // Top of 'h' in night
+    [charPos1(7) + 16 * scale,  line1Y - 88 * scale,  65 * scale, 2.5 * scale, 0.76],  // Cross of 't' in night
+    [charPos1(13) + 18 * scale, line1Y - 108 * scale, 78 * scale, 2.9 * scale, 0.84],  // Top of 'b' in become
+    [charPos1(22) + 16 * scale, line1Y - 95 * scale,  70 * scale, 2.6 * scale, 0.80],  // Crest of 's' in sunny
+    [charPos1(28) + 20 * scale, line1Y - 112 * scale, 88 * scale, 3.4 * scale, 0.90],  // Top of 'd' in dawn
     // Line 2: "because of you."
-    [charPos2(0) + 18,  line2Y - 108, 78, 2.9, 0.84],  // Top of 'b' in because
-    [charPos2(8) + 16,  line2Y - 105, 72, 2.7, 0.80],  // Top of 'f' in of
-    [charPos2(11) + 18, line2Y - 92,  68, 2.6, 0.78],  // Top of 'y' in you
-    [charPos2(14) + 24, line2Y - 20,  70, 2.8, 0.86],  // Period '.' flare tail
+    [charPos2(0) + 18 * scale,  line2Y - 108 * scale, 78 * scale, 2.9 * scale, 0.84],  // Top of 'b' in because
+    [charPos2(8) + 16 * scale,  line2Y - 105 * scale, 72 * scale, 2.7 * scale, 0.80],  // Top of 'f' in of
+    [charPos2(11) + 18 * scale, line2Y - 92 * scale,  68 * scale, 2.6 * scale, 0.78],  // Top of 'y' in you
+    [charPos2(14) + 24 * scale, line2Y - 20 * scale,  70 * scale, 2.8 * scale, 0.86],  // Period '.' flare tail
   ];
 
   tailSpecs.forEach(([x, y, len, w, a]) => {
@@ -381,13 +409,13 @@ function createQuoteMeteorTextCanvas(): HTMLCanvasElement {
 
   // Radiant 4-Point Diamond Starburst Flares
   const starSpecs: Array<[number, number, number]> = [
-    [charPos1(0) + 24,  line1Y - 115, 18], // Apex of 'M' in My
-    [charPos1(5) + 10,  line1Y - 122, 14], // Dot of 'i' in night
-    [charPos1(13) + 18, line1Y - 110, 15], // Top of 'b' in become
-    [charPos1(28) + 20, line1Y - 115, 19], // Top of 'd' in dawn
-    [charPos2(0) + 18,  line2Y - 110, 16], // Top of 'b' in because
-    [charPos2(11) + 18, line2Y - 95,  15], // Top of 'y' in you
-    [charPos2(14) + 20, line2Y - 18,  16], // Period '.'
+    [charPos1(0) + 24 * scale,  line1Y - 115 * scale, 18 * scale], // Apex of 'M' in My
+    [charPos1(5) + 10 * scale,  line1Y - 122 * scale, 14 * scale], // Dot of 'i' in night
+    [charPos1(13) + 18 * scale, line1Y - 110 * scale, 15 * scale], // Top of 'b' in become
+    [charPos1(28) + 20 * scale, line1Y - 115 * scale, 19 * scale], // Top of 'd' in dawn
+    [charPos2(0) + 18 * scale,  line2Y - 110 * scale, 16 * scale], // Top of 'b' in because
+    [charPos2(11) + 18 * scale, line2Y - 95 * scale,  15 * scale], // Top of 'y' in you
+    [charPos2(14) + 20 * scale, line2Y - 18 * scale,  16 * scale], // Period '.'
   ];
 
   starSpecs.forEach(([x, y, sz]) => {
@@ -406,9 +434,11 @@ function createQuoteMeteorTextCanvas(): HTMLCanvasElement {
     const startX = isLine1 ? startX1 : startX2;
     const baseY = isLine1 ? line1Y : line2Y;
 
-    const rX = startX - 80 + pseudoRandom(i * 3.14 + 1.2) * (baseW + 160);
-    const rY = baseY - 140 + pseudoRandom(i * 2.71 + 4.5) * 180;
-    const rSize = 1.0 + pseudoRandom(i * 1.61) * 2.2;
+    const rawX = startX - 80 * scale + pseudoRandom(i * 3.14 + 1.2) * (baseW + 160 * scale);
+    const rawY = baseY - 140 * scale + pseudoRandom(i * 2.71 + 4.5) * (180 * scale);
+    const rX = Math.max(48, Math.min(canvas.width - 48, rawX));
+    const rY = Math.max(48, Math.min(canvas.height - 48, rawY));
+    const rSize = (1.0 + pseudoRandom(i * 1.61) * 2.2) * scale;
     const rAlpha = 0.35 + pseudoRandom(i * 5.43) * 0.55;
 
     ctx.fillStyle = i % 3 === 0
@@ -418,7 +448,13 @@ function createQuoteMeteorTextCanvas(): HTMLCanvasElement {
     ctx.arc(rX, rY, rSize, 0, Math.PI * 2);
     ctx.fill();
   }
+}
 
+function createQuoteMeteorTextCanvas(): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = 3840;
+  canvas.height = 1280;
+  renderQuoteMeteorCanvas(canvas);
   return canvas;
 }
 
@@ -439,6 +475,21 @@ export function createMeteorTextRig(): MeteorTextRig {
   quoteTexture.colorSpace = THREE.SRGBColorSpace;
   quoteTexture.minFilter = THREE.LinearFilter;
   quoteTexture.magFilter = THREE.LinearFilter;
+
+  let disposed = false;
+  if (typeof document !== 'undefined' && 'fonts' in document) {
+    void Promise.allSettled([
+      document.fonts.load("italic 700 178px 'Cormorant Garamond'"),
+      document.fonts.load("italic 400 178px 'Revival 555'"),
+      document.fonts.ready,
+    ]).then(() => {
+      if (disposed) return;
+      renderHeartMeteorCanvas(canvas);
+      texture.needsUpdate = true;
+      renderQuoteMeteorCanvas(quoteCanvas);
+      quoteTexture.needsUpdate = true;
+    });
+  }
 
   const textMat = new THREE.ShaderMaterial({
     transparent: true,
@@ -468,6 +519,13 @@ export function createMeteorTextRig(): MeteorTextRig {
         vec4 tex = texture2D(uMap, vUv);
         if (tex.a < 0.008) discard;
 
+        // Soft UV border feather inside safe margin so quad edges can never show a hard seam
+        float edgeFade =
+          smoothstep(0.0, 0.025, vUv.x) *
+          smoothstep(1.0, 0.975, vUv.x) *
+          smoothstep(0.0, 0.03, vUv.y) *
+          smoothstep(1.0, 0.97, vUv.y);
+
         // Luminous shooting-star pulse sweeping through the calligraphy
         float sweep = 0.86 + 0.16 * sin(uTime * 2.2 - vUv.x * 6.8);
 
@@ -477,7 +535,7 @@ export function createMeteorTextRig(): MeteorTextRig {
         // Brilliant celestial glow with rich saturation
         vec3 col = tex.rgb * sweep * twinkle * 1.95;
 
-        gl_FragColor = vec4(col, tex.a * uOpacity);
+        gl_FragColor = vec4(col, tex.a * uOpacity * edgeFade);
       }
     `,
   });
@@ -499,7 +557,7 @@ export function createMeteorTextRig(): MeteorTextRig {
   const quoteMesh = new THREE.Mesh(quadGeo, textMat.clone());
   (quoteMesh.material as THREE.ShaderMaterial).uniforms.uMap.value = quoteTexture;
   quoteMesh.position.set(0.0, 5.8, 14.5);
-  quoteMesh.scale.set(20.4, 6.8, 1.0);
+  quoteMesh.scale.set(24.6, 8.2, 1.0);
   quoteMesh.rotation.set(0.16, Math.PI, 0.0);
   quoteMesh.renderOrder = -2;
   root.add(quoteMesh);
@@ -543,6 +601,7 @@ export function createMeteorTextRig(): MeteorTextRig {
       catMesh.visible = catOpacity > 0.005;
     },
     dispose: () => {
+      disposed = true;
       texture.dispose();
       quoteTexture.dispose();
       quadGeo.dispose();

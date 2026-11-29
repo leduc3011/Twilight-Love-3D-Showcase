@@ -73,43 +73,65 @@ Không gian 3D tương tác lãng mạn dành cho các cặp đôi, kết hợp 
    npm run lint
    ```
 
+4. Build bản sản phẩm (Production Build) & xem trước cục bộ:
+   ```bash
+   npm run build:check
+   npm run preview
+   ```
+
+---
+
+## 🌐 Triển Khai (Deploy Chuẩn Mực)
+
+Dự án đã được cấu hình sẵn cho mọi nền tảng tĩnh hiện đại với bộ nhớ đệm dài hạn (immutable caching) cho tài nguyên 3D/JS/CSS và SPA fallback:
+
+- **GitHub Pages**: Workflow tự động tại `.github/workflows/deploy.yml` (tự động gắn `VITE_BASE_PATH` theo tên repository và tạo `404.html`). Chỉ cần vào *Settings → Pages → Source: GitHub Actions* trên GitHub.
+- **Cloudflare Pages**: Đã có sẵn `public/_headers` và `public/_redirects`. Build command: `npm run build:check`, output directory: `dist`. Toàn bộ tệp đã được tối ưu dưới mức giới hạn 25 MB/tệp.
+- **Vercel**: Đã cấu hình sẵn `vercel.json` (tự động nhận diện Vite, SPA rewrites và Cache-Control headers).
+- **Netlify**: Đã cấu hình sẵn `netlify.toml`, `public/_headers` và `public/_redirects`.
+
 ---
 
 ## 📁 Cấu Trúc Mã Nguồn
 
 ```
-untitled/
+Twilight-Love-3D-Showcase/
+├── .github/workflows/deploy.yml     # CI/CD tự động build & deploy GitHub Pages
 ├── public/                          # Tài nguyên tĩnh phục vụ trực tiếp
+│   ├── _headers                     # Cache & security headers (Cloudflare / Netlify)
+│   ├── _redirects                   # SPA fallback routing
+│   ├── favicon.svg                  # Biểu tượng tab trình duyệt
 │   ├── assets/
 │   │   ├── love_letter_paper_clean.webp  # Nền thiệp hoa giấy kem
 │   │   └── memories/                     # Ảnh kỷ niệm các cõi (sky, sea, cat)
-│   ├── fonts/                            # Phông chữ cục bộ
-│   │   ├── revival-555-italic.otf        # Phông nghiêng hoài niệm
-│   │   └── Richford-Regular.ttf          # Phông viết tay nghệ thuật
-│   └── models/                           # Mô hình 3D (.glb) & texture cho 4 cõi
+│   └── models/                           # Mô hình 3D (.glb tối ưu Meshopt/WebP) & texture cho 4 cõi
 │
 ├── src/                             # Toàn bộ mã nguồn ứng dụng
-│   ├── assets/images/               # Ảnh kỷ niệm mặc định của cõi Trái tim
-│   ├── components/                  # Các component giao diện React
-│   │   ├── BottomControlDock.tsx    # Thanh công cụ điều hướng dưới đáy
+│   ├── assets/
+│   │   ├── fonts/                   # Phông chữ cục bộ (Vite bundle & hash tự động)
+│   │   └── images/                  # Ảnh kỷ niệm mặc định của cõi Trái tim
+│   ├── components/                  # Các component giao diện React (lazy-loaded panels)
+│   │   ├── BottomControlDock.tsx    # Thanh công cụ điều hướng dưới đáy & preload bối cảnh
 │   │   ├── CustomizeDrawer.tsx      # Bảng Tùy chỉnh (Tên, Thư, Cỡ chữ, Ảnh, Nhạc)
 │   │   ├── LoveLetterModal.tsx      # Modal thiệp thư tình hoa vintage
-│   │   ├── MemorySpotlightCard.tsx  # Modal phóng to chi tiết ảnh kỷ niệm & zoom
+│   │   ├── MemorySpotlightCard.tsx  # Modal phóng to chi tiết ảnh kỷ niệm
 │   │   ├── MilestonesDrawer.tsx     # Bảng các cột mốc tình yêu
 │   │   └── TopIdentityBar.tsx       # Thanh nhận diện góc trên
 │   ├── scene/                       # Hệ thống đồ họa Three.js
-│   │   ├── TwilightHeartStage.tsx   # Canvas Three.js & vòng lặp render
+│   │   ├── assetCache.ts            # Bộ nhớ đệm dùng chung cho texture bầu trời
+│   │   ├── TwilightHeartStage.tsx   # Canvas Three.js, adaptive DPR & pause khi ẩn tab
 │   │   ├── heartSculpture.ts        # Mô hình trái tim Ruby 3D đa diện & nhịp tim
-│   │   ├── photoOrbit.ts            # Quỹ đạo xoay & raycasting khung ảnh 3D
-│   │   ├── realms.ts                # Khởi tạo và quản lý 4 cõi không gian
+│   │   ├── photoOrbit.ts            # Quỹ đạo xoay, diffing khung ảnh & raycasting 3D
+│   │   ├── realms.ts                # Lazy loading & InstancedMesh cho 4 cõi không gian
 │   │   ├── sunsetEnvironment.ts     # Bầu trời hoàng hôn hồng tím & mặt biển
 │   │   ├── particleSystem.ts        # Bụi sáng lấp lánh & đom đóm
-│   │   ├── meteorText.ts            # Chữ sao băng 3D 2 mặt
+│   │   ├── meteorText.ts            # Chữ sao băng 3D 2 mặt (tự redraw khi font sẵn sàng)
 │   │   ├── skyFlightTrajectory.ts   # Đường cong spline bay lượn cõi Bầu trời
 │   │   └── terrainMaps.ts           # Địa hình đảo nhiệt đới & đáy biển
 │   ├── services/                    # Dịch vụ ngầm
 │   │   ├── audioEngine.ts           # Trình phát nhạc nền & tạo hiệu ứng âm thanh
 │   │   └── storage.ts               # Lưu trữ IndexedDB (hỗ trợ lưu ảnh/audio blob)
+│   ├── utils/assetUrl.ts            # Chuẩn hóa đường dẫn theo VITE_BASE_PATH
 │   ├── data/defaults.ts             # Dữ liệu mặc định & hàm tính toán ngày yêu
 │   ├── types/showcase.ts            # Khai báo kiểu TypeScript
 │   ├── App.tsx                      # Component gốc kết nối state & sự kiện
@@ -117,8 +139,10 @@ untitled/
 │   └── main.tsx                     # Điểm mount React 19
 │
 ├── index.html
+├── netlify.toml
 ├── package.json
 ├── tsconfig.json
+├── vercel.json
 └── vite.config.ts
 ```
 

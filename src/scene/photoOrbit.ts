@@ -1,8 +1,8 @@
 import * as THREE from 'three';
-import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 import type { MemoryItem, ShowcaseRealm } from '../types/showcase';
 import { REALM_ANCHORS, getCatIslandElevation } from './realms';
 import { sampleSkyConvoy, type SkyConvoySample } from './skyFlightTrajectory';
+import { resolveAssetUrl } from '../utils/assetUrl';
 
 export interface PhotoFrameEntry {
   memory: MemoryItem;
@@ -134,7 +134,7 @@ function createPhotoCanvasTexture(
       drawFallback();
       texture.needsUpdate = true;
     };
-    img.src = imageUrl;
+    img.src = resolveAssetUrl(imageUrl);
   }
 
   return texture;
@@ -306,13 +306,13 @@ export function createPhotoOrbit(maxAnisotropy: number): PhotoOrbitRig {
       const yTilt = -z0 * Math.sin(tiltPitch) + x0 * Math.sin(tiltRoll);
 
       // 2. Bố cục xoắn ốc nhẹ (Ascending Helix): Xếp các khung ảnh cao dần theo hình xoắn ốc quanh trái tim
-      const helixStep = ((entry.index / (count - 1)) - 0.5) * 0.48;
+      const helixStep = count <= 1 ? 0 : (entry.index / (count - 1) - 0.5) * 0.48;
 
       // 3. Chuyển động nhấp nhô nhẹ theo hàm sin lệch pha nhau cho từng khung
       const outOfPhaseBob = Math.sin(elapsed * 1.15 + entry.bobPhase + entry.index * 1.35) * 0.085;
-      const lift = entry.hoverAmount * 0.24 + entry.activeAmount * 0.35;
+      const heartLift = entry.hoverAmount * 0.24 + entry.activeAmount * 0.35;
 
-      const y = yTilt + helixStep - 0.12 + outOfPhaseBob + lift;
+      const y = yTilt + helixStep - 0.12 + outOfPhaseBob + heartLift;
 
       _targetPos.set(x0, y, z0);
       _lookTarget.set(x0 * 2.1, y * 0.88 + 0.35, z0 * 2.1 + 0.9);
@@ -382,10 +382,31 @@ export function createPhotoOrbit(maxAnisotropy: number): PhotoOrbitRig {
   };
 
   const setMemories = (memories: MemoryItem[]) => {
-    clearEntries();
     const count = Math.max(1, memories.length);
+    const existingById = new Map<string, PhotoFrameEntry>();
+    for (const entry of entries) {
+      existingById.set(entry.memory.id, entry);
+    }
+
+    // Reuse existing frame meshes & textures whenever id + imageUrl match
+    // (prevents flickering & WebGL texture churn when editing title/date/message text)
+    const nextEntries: PhotoFrameEntry[] = [];
+    const reusedIds = new Set<string>();
 
     memories.forEach((memory, index) => {
+      const existing = existingById.get(memory.id);
+      const baseAngle = (index / count) * Math.PI * 2;
+
+      if (existing && existing.memory.imageUrl === memory.imageUrl) {
+        reusedIds.add(memory.id);
+        existing.memory = memory;
+        existing.index = index;
+        existing.baseAngle = baseAngle;
+        existing.bobPhase = index * 1.37;
+        nextEntries.push(existing);
+        return;
+      }
+
       const group = new THREE.Group();
 
       const frameMesh = new THREE.Mesh(frameGeo, metalFrameMat);
@@ -427,7 +448,6 @@ export function createPhotoOrbit(maxAnisotropy: number): PhotoOrbitRig {
       };
       group.add(hitPlane);
 
-      const baseAngle = (index / count) * Math.PI * 2;
       root.add(group);
 
       const entry: PhotoFrameEntry = {
@@ -447,8 +467,20 @@ export function createPhotoOrbit(maxAnisotropy: number): PhotoOrbitRig {
       computeFrameTargetTransform(entry, count, 0, activeRealm);
       group.position.copy(_targetPos);
       group.quaternion.copy(_targetQuat);
-      entries.push(entry);
+      nextEntries.push(entry);
     });
+
+    // Dispose only entries that were actually removed or had their image replaced
+    for (const oldEntry of entries) {
+      if (!reusedIds.has(oldEntry.memory.id)) {
+        root.remove(oldEntry.group);
+        oldEntry.photoTexture.dispose();
+        oldEntry.photoMaterial.dispose();
+        oldEntry.pinMat?.dispose();
+      }
+    }
+
+    entries = nextEntries;
   };
 
   const update = (

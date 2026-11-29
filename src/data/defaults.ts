@@ -187,32 +187,6 @@ Mong rằng dù thêm bao nhiêu mùa hoàng hôn nữa đi qua, nhịp đập n
   letterFontSize: 15,
   memories: REALM_MEMORIES.heart,
   realmMemories: structuredClone(REALM_MEMORIES),
-  milestones: [
-    {
-      id: 'ms-1',
-      date: '2024-09-19',
-      title: 'Ngày Bắt Đầu Câu Chuyện',
-      description: 'Lời tỏ tình dưới ánh hoàng hôn và cái gật đầu khiến cả bầu trời như bừng sáng.',
-    },
-    {
-      id: 'ms-2',
-      date: '2024-12-24',
-      title: 'Mùa Giáng Sinh Đầu Tiên Bên Nhau',
-      description: 'Cùng nghe nhạc dưới dây đèn vàng trên sân thượng và trao nhau những điều ước năm mới.',
-    },
-    {
-      id: 'ms-3',
-      date: '2025-05-03',
-      title: 'Chuyến Đi Xa Đầu Tiên',
-      description: 'Chạy trốn thành phố ồn ào để đón hoàng hôn tím trên triền đồi đầy hoa và gió mát.',
-    },
-    {
-      id: 'ms-4',
-      date: '2025-09-19',
-      title: 'Tròn Một Năm Đồng Hành',
-      description: '365 ngày dịu dàng trôi qua, tình yêu không cũ đi mà càng thêm sâu lắng và ấm áp.',
-    },
-  ],
   music: {
     source: 'sunset-box',
     customTrackName: null,

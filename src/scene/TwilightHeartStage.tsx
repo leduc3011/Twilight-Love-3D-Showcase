@@ -1,7 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RectAreaLightUniformsLib } from 'three/addons/lights/RectAreaLightUniformsLib.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -26,6 +25,7 @@ interface TwilightHeartStageProps {
   onMemorySelect: (memoryId: string) => void;
   onRealmSelect: (realm: ShowcaseRealm) => void;
   onCanvasBlankClick: () => void;
+  onRealmLoadingChange?: (loading: boolean) => void;
 }
 
 const _desiredCamPos = new THREE.Vector3();
@@ -75,6 +75,7 @@ export const TwilightHeartStage = forwardRef<TwilightStageHandle, TwilightHeartS
       onMemorySelect,
       onRealmSelect,
       onCanvasBlankClick,
+      onRealmLoadingChange,
     },
     ref,
   ) {
@@ -90,6 +91,7 @@ export const TwilightHeartStage = forwardRef<TwilightStageHandle, TwilightHeartS
       onMemorySelect,
       onRealmSelect,
       onCanvasBlankClick,
+      onRealmLoadingChange,
     });
     propsRef.current = {
       memories,
@@ -100,6 +102,7 @@ export const TwilightHeartStage = forwardRef<TwilightStageHandle, TwilightHeartS
       onMemorySelect,
       onRealmSelect,
       onCanvasBlankClick,
+      onRealmLoadingChange,
     };
 
     const sceneBridgeRef = useRef<{
@@ -149,11 +152,15 @@ export const TwilightHeartStage = forwardRef<TwilightStageHandle, TwilightHeartS
         }
       },
       setRealm: (realm: ShowcaseRealm) => {
+        sceneBridgeRef.current.realms?.ensureRealmLoaded(realm);
         const anchor = REALM_ANCHORS[realm];
         sceneBridgeRef.current.setCameraTarget(
           new THREE.Vector3(...anchor.cameraPos),
           new THREE.Vector3(...anchor.cameraTarget),
         );
+      },
+      preloadRealm: (realm: ShowcaseRealm) => {
+        sceneBridgeRef.current.realms?.ensureRealmLoaded(realm);
       },
     }));
 
@@ -246,7 +253,10 @@ export const TwilightHeartStage = forwardRef<TwilightStageHandle, TwilightHeartS
       const heartRig = createHeartSculpture(isSoftwareGl, maxAnisotropy);
       scene.add(heartRig.root);
 
-      const realms = createShowcaseRealms(isSoftwareGl, maxAnisotropy);
+      const realms = createShowcaseRealms(isSoftwareGl, maxAnisotropy, (loading) => {
+        propsRef.current.onRealmLoadingChange?.(loading);
+      });
+      realms.ensureRealmLoaded(propsRef.current.activeRealm);
       scene.add(realms.root);
 
       const photoOrbit = createPhotoOrbit(maxAnisotropy);
@@ -471,10 +481,11 @@ export const TwilightHeartStage = forwardRef<TwilightStageHandle, TwilightHeartS
       renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
       renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
 
-      const handleResize = () => {
-        const w = container.clientWidth || window.innerWidth;
-        const h = container.clientHeight || window.innerHeight;
-        const pr = computeCrispPixelRatio(w, isSoftwareGl);
+      let currentPr = pixelRatio;
+      let dprFloorApplied = false;
+
+      const applyRendererSize = (w: number, h: number, pr: number) => {
+        currentPr = pr;
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
         renderer.setPixelRatio(pr);
@@ -486,6 +497,14 @@ export const TwilightHeartStage = forwardRef<TwilightStageHandle, TwilightHeartS
         if (bloomPass) bloomPass.resolution.set(w, h);
         if (smaaPass) smaaPass.setSize(w * pr, h * pr);
       };
+
+      const handleResize = () => {
+        const w = container.clientWidth || window.innerWidth;
+        const h = container.clientHeight || window.innerHeight;
+        const maxAllowedPr = computeCrispPixelRatio(w, isSoftwareGl);
+        const pr = dprFloorApplied ? Math.min(currentPr, maxAllowedPr) : maxAllowedPr;
+        applyRendererSize(w, h, pr);
+      };
       window.addEventListener('resize', handleResize);
 
       const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -496,12 +515,14 @@ export const TwilightHeartStage = forwardRef<TwilightStageHandle, TwilightHeartS
       reducedMotionQuery.addEventListener('change', handleMotionPref);
 
       let disposed = false;
+      let tabHidden = typeof document !== 'undefined' && document.hidden;
       let frameId = 0;
       let lastTime = performance.now();
       const startTime = performance.now();
       let perfLastTime = performance.now();
       let perfFrameCount = 0;
       let smoothedFps = 60;
+      let lowFpsStreak = 0;
       let skyFlightElapsed = 0;
 
       function afterDraw(cb: () => void) {
@@ -529,7 +550,7 @@ export const TwilightHeartStage = forwardRef<TwilightStageHandle, TwilightHeartS
       }
 
       const tick = () => {
-        if (disposed) return;
+        if (disposed || tabHidden) return;
 
         renderer.info.reset();
 
@@ -641,35 +662,30 @@ export const TwilightHeartStage = forwardRef<TwilightStageHandle, TwilightHeartS
           renderer.render(scene, camera);
         }
 
-        // Real-time LookDev performance tracking (FPS, Draw Calls, Triangles)
+        // Adaptive DPR guard: if hardware GPU sustains < 42 FPS for 2.5s on a high-DPR screen,
+        // gracefully step DPR down slightly to keep smooth 60 FPS without sacrificing visuals
         perfFrameCount++;
         const perfNow = performance.now();
         const interval = perfNow - perfLastTime;
-        if (interval >= 250) {
+        if (interval >= 500) {
           const rawFps = Math.round((perfFrameCount * 1000) / interval);
           smoothedFps = Math.round(smoothedFps * 0.65 + rawFps * 0.35);
-          const currentFps = THREE.MathUtils.clamp(smoothedFps, 1, 120);
-          const calls = renderer.info.render.calls;
-          const triangles = renderer.info.render.triangles;
           perfFrameCount = 0;
           perfLastTime = perfNow;
 
-          const fpsEl = document.getElementById('perf-hud-fps');
-          const dcEl = document.getElementById('perf-hud-dc');
-          const trisEl = document.getElementById('perf-hud-tris');
-          if (fpsEl) {
-            fpsEl.textContent = `${currentFps} FPS`;
-            fpsEl.className = `font-semibold ${
-              currentFps >= 50 ? 'text-emerald-400' : currentFps >= 30 ? 'text-amber-300' : 'text-rose-400'
-            }`;
-          }
-          if (dcEl) {
-            dcEl.textContent = `DC: ${calls}`;
-            dcEl.className = `font-medium ${calls < 100 ? 'text-pink-300' : 'text-rose-400'}`;
-          }
-          if (trisEl) {
-            const triStr = triangles >= 1000 ? `${(triangles / 1000).toFixed(1)}k` : `${triangles}`;
-            trisEl.textContent = `Tris: ${triStr}`;
+          if (!isSoftwareGl && currentPr > 1.25) {
+            if (smoothedFps < 42) {
+              lowFpsStreak += 1;
+              if (lowFpsStreak >= 5) {
+                lowFpsStreak = 0;
+                dprFloorApplied = true;
+                const w = container.clientWidth || window.innerWidth;
+                const h = container.clientHeight || window.innerHeight;
+                applyRendererSize(w, h, Math.max(1.15, Number((currentPr - 0.35).toFixed(2))));
+              }
+            } else {
+              lowFpsStreak = 0;
+            }
           }
         }
 
@@ -680,13 +696,30 @@ export const TwilightHeartStage = forwardRef<TwilightStageHandle, TwilightHeartS
         }
       };
 
-      tick();
+      const handleVisibilityChange = () => {
+        tabHidden = document.hidden;
+        if (tabHidden) {
+          cancelAnimationFrame(frameId);
+          clearTimeout(frameId);
+        } else if (!disposed) {
+          lastTime = performance.now();
+          perfLastTime = performance.now();
+          perfFrameCount = 0;
+          tick();
+        }
+      };
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+
+      if (!tabHidden) {
+        tick();
+      }
 
       return () => {
         disposed = true;
         cancelAnimationFrame(frameId);
         clearTimeout(frameId);
 
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
         window.removeEventListener('resize', handleResize);
         reducedMotionQuery.removeEventListener('change', handleMotionPref);
         renderer.domElement.removeEventListener('pointermove', handlePointerMove);
@@ -730,7 +763,7 @@ export const TwilightHeartStage = forwardRef<TwilightStageHandle, TwilightHeartS
           <p className="font-editorial text-3xl text-[#FAF3F5]">Hoàng Hôn Của Đôi Mình</p>
           <p className="mt-3 max-w-md text-sm text-[#FAF3F5]/90">
             Trình duyệt hiện tại không hỗ trợ WebGL để hiển thị không gian 3D. Bạn vẫn có thể xem
-            thiệp lời nhắn, cột mốc kỷ niệm và ảnh của hai mình bằng thanh điều khiển phía dưới.
+            thiệp lời nhắn và tùy chỉnh kỷ niệm của hai mình bằng thanh điều khiển phía dưới.
           </p>
         </div>
       );

@@ -1,9 +1,12 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import type { ShowcaseRealm } from '../types/showcase';
 import { sampleSkyConvoy, type SkyConvoySample } from './skyFlightTrajectory';
+import { acquireSharedTexture, releaseSharedTexture } from './assetCache';
+import { resolveAssetUrl } from '../utils/assetUrl';
 import {
   createSandPbrMaps,
   createRockPbrMaps,
@@ -14,6 +17,7 @@ import {
 export interface ShowcaseRealmsRig {
   root: THREE.Group;
   hitProxies: THREE.Mesh[];
+  ensureRealmLoaded: (realm: ShowcaseRealm) => void;
   update: (
     elapsed: number,
     delta: number,
@@ -62,6 +66,8 @@ export const REALM_ANCHORS: Record<
 };
 
 const _dummy = new THREE.Object3D();
+const _instDummy = new THREE.Object3D();
+const _instMatrix = new THREE.Matrix4();
 const _color = new THREE.Color();
 const _tempWorldPos = new THREE.Vector3();
 const _tempLocalPos = new THREE.Vector3();
@@ -498,6 +504,7 @@ function createPalmTree(
 export function createShowcaseRealms(
   isSoftwareGl: boolean,
   maxAnisotropy = 4,
+  onLoadingChange?: (loading: boolean) => void,
 ): ShowcaseRealmsRig {
   const root = new THREE.Group();
   const hitProxies: THREE.Mesh[] = [];
@@ -505,9 +512,119 @@ export function createShowcaseRealms(
   const materials: THREE.Material[] = [];
   const textures: THREE.Texture[] = [];
   const loadedGroups: THREE.Object3D[] = [];
-  const mixers: THREE.AnimationMixer[] = [];
+  const skyMixers: THREE.AnimationMixer[] = [];
+  const waterMixers: THREE.AnimationMixer[] = [];
+  const sharedTexPaths: string[] = [];
+
+  let disposed = false;
+  let pendingLoads = 0;
+  const loadedRealms: Record<ShowcaseRealm, boolean> = {
+    heart: true,
+    sky: false,
+    underwater: false,
+    'cat-island': false,
+  };
+
+  const trackLoadStart = () => {
+    pendingLoads += 1;
+    onLoadingChange?.(true);
+  };
+  const trackLoadEnd = () => {
+    pendingLoads = Math.max(0, pendingLoads - 1);
+    onLoadingChange?.(pendingLoads > 0);
+  };
+
+  const disposeObjectTree = (obj: THREE.Object3D) => {
+    obj.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        const m = child as THREE.Mesh;
+        m.geometry?.dispose();
+        if (Array.isArray(m.material)) {
+          m.material.forEach((mat) => mat.dispose());
+        } else {
+          m.material?.dispose();
+        }
+      }
+    });
+  };
+
+  interface InstancePlacement {
+    x: number;
+    y: number;
+    z: number;
+    scale: number;
+    rotX?: number;
+    rotY?: number;
+    rotZ?: number;
+  }
+
+  /**
+   * Collapses repeated static GLB placements into one THREE.InstancedMesh per mesh primitive,
+   * reducing draw calls from O(N * M) down to O(M) while preserving exact world transforms.
+   */
+  const instantiateStaticGltf = (
+    gltfScene: THREE.Object3D,
+    placements: InstancePlacement[],
+    targetGroup: THREE.Group,
+    options?: {
+      castShadow?: boolean;
+      receiveShadow?: boolean;
+      skipMesh?: (mesh: THREE.Mesh) => boolean;
+      roughnessOverride?: number;
+    },
+  ) => {
+    gltfScene.updateMatrixWorld(true);
+    const meshParts: Array<{
+      geometry: THREE.BufferGeometry;
+      material: THREE.Material;
+      localMatrix: THREE.Matrix4;
+    }> = [];
+
+    gltfScene.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        const mesh = child as THREE.Mesh;
+        if (options?.skipMesh?.(mesh)) return;
+        const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+        if (!mat || !mesh.geometry) return;
+        if (
+          options?.roughnessOverride !== undefined &&
+          (mat as THREE.MeshStandardMaterial).isMeshStandardMaterial
+        ) {
+          (mat as THREE.MeshStandardMaterial).roughness = options.roughnessOverride;
+        }
+        geometries.push(mesh.geometry);
+        materials.push(mat);
+        meshParts.push({
+          geometry: mesh.geometry,
+          material: mat,
+          localMatrix: mesh.matrixWorld.clone(),
+        });
+      }
+    });
+
+    for (const part of meshParts) {
+      const instMesh = new THREE.InstancedMesh(part.geometry, part.material, placements.length);
+      instMesh.castShadow = options?.castShadow ?? false;
+      instMesh.receiveShadow = options?.receiveShadow ?? false;
+
+      for (let i = 0; i < placements.length; i += 1) {
+        const p = placements[i];
+        _instDummy.position.set(p.x, p.y, p.z);
+        _instDummy.rotation.set(p.rotX ?? 0, p.rotY ?? 0, p.rotZ ?? 0);
+        _instDummy.scale.setScalar(p.scale);
+        _instDummy.updateMatrix();
+        _instMatrix.multiplyMatrices(_instDummy.matrix, part.localMatrix);
+        instMesh.setMatrixAt(i, _instMatrix);
+      }
+
+      instMesh.instanceMatrix.needsUpdate = true;
+      instMesh.computeBoundingSphere();
+      targetGroup.add(instMesh);
+    }
+  };
 
   const gltfLoader = new GLTFLoader();
+  gltfLoader.setMeshoptDecoder(MeshoptDecoder);
   const textureLoader = new THREE.TextureLoader();
 
   // =========================================================================
@@ -628,15 +745,19 @@ export function createShowcaseRealms(
   // CELESTIAL SKY DECORATION: Meteor Shower & Falling Blue Comets
   // Models: meteor-shower-background (14914.jpg) & falling-comets-asteroids-meteors-with-blue-flame-trail-cosmos (4407.jpg)
   // =========================================================================
-  const meteorShowerTex = textureLoader.load('/models/meteor-shower-background/14914.jpg');
-  meteorShowerTex.colorSpace = THREE.SRGBColorSpace;
-  meteorShowerTex.anisotropy = maxAnisotropy;
-  textures.push(meteorShowerTex);
+  const METEOR_TEX_PATH = '/models/meteor-shower-background/14914.jpg';
+  const COMET_TEX_PATH = '/models/falling-comets-asteroids-meteors-with-blue-flame-trail-cosmos/4407.jpg';
+  sharedTexPaths.push(METEOR_TEX_PATH, COMET_TEX_PATH);
 
-  const blueCometsTex = textureLoader.load('/models/falling-comets-asteroids-meteors-with-blue-flame-trail-cosmos/4407.jpg');
-  blueCometsTex.colorSpace = THREE.SRGBColorSpace;
-  blueCometsTex.anisotropy = maxAnisotropy;
-  textures.push(blueCometsTex);
+  const meteorShowerTex = acquireSharedTexture(METEOR_TEX_PATH, {
+    colorSpace: THREE.SRGBColorSpace,
+    anisotropy: maxAnisotropy,
+  });
+
+  const blueCometsTex = acquireSharedTexture(COMET_TEX_PATH, {
+    colorSpace: THREE.SRGBColorSpace,
+    anisotropy: maxAnisotropy,
+  });
 
   // 1. Meteor Shower Background Shader (Radiant purple/violet cosmic meteor streams & starbursts)
   const meteorShowerMat = new THREE.ShaderMaterial({
@@ -949,89 +1070,98 @@ export function createShowcaseRealms(
   }
   const phoenixCarriers: PhoenixCarrierRig[] = [];
 
-  // Asynchronously load phoenix_bird.glb and instantiate 5 graceful soaring phoenixes
-  gltfLoader.load(
-    '/models/phoenix_bird.glb',
-    (gltf) => {
-      const animClip = gltf.animations && gltf.animations.length > 0 ? gltf.animations[0] : null;
+  // Lazily load phoenix_bird.glb and instantiate 5 graceful soaring phoenixes when entering Sky realm
+  const loadSkyRealmAssets = () => {
+    trackLoadStart();
+    gltfLoader.load(
+      resolveAssetUrl('/models/phoenix_bird.glb'),
+      (gltf) => {
+        trackLoadEnd();
+        if (disposed) {
+          disposeObjectTree(gltf.scene);
+          return;
+        }
+        const animClip = gltf.animations && gltf.animations.length > 0 ? gltf.animations[0] : null;
 
-      for (let i = 0; i < 5; i += 1) {
-        const clonedBird = SkeletonUtils.clone(gltf.scene);
-        clonedBird.traverse((child) => {
-          if ((child as THREE.Mesh).isMesh) {
-            const m = child as THREE.Mesh;
-            m.castShadow = !isSoftwareGl;
-            m.receiveShadow = !isSoftwareGl;
-            const mat = m.material as THREE.MeshStandardMaterial;
-            if (mat && mat.isMeshStandardMaterial) {
-              mat.roughness = 0.38;
-              mat.metalness = 0.28;
-              mat.envMapIntensity = 0.95;
+        for (let i = 0; i < 5; i += 1) {
+          const clonedBird = SkeletonUtils.clone(gltf.scene);
+          clonedBird.traverse((child) => {
+            if ((child as THREE.Mesh).isMesh) {
+              const m = child as THREE.Mesh;
+              m.castShadow = !isSoftwareGl;
+              m.receiveShadow = !isSoftwareGl;
+              const mat = m.material as THREE.MeshStandardMaterial;
+              if (mat && mat.isMeshStandardMaterial) {
+                mat.roughness = 0.38;
+                mat.metalness = 0.28;
+                mat.envMapIntensity = 0.95;
+              }
             }
+          });
+
+          // The phoenix model center of mass is at (-290, 266, 3.8); offset inside wrapper to pivot naturally
+          clonedBird.position.set(290, -266, 3.8);
+          // Bird head faces +X in model coordinates; rotate Y so it aligns with forward tangent (-Z)
+          clonedBird.rotation.y = -Math.PI * 0.5;
+
+          const wrapper = new THREE.Group();
+          wrapper.add(clonedBird);
+
+          // Scale factor: calibrated ~2.0m wingspan
+          const scale = 0.0022;
+          wrapper.scale.setScalar(scale);
+
+          if (animClip) {
+            const mixer = new THREE.AnimationMixer(clonedBird);
+            const action = mixer.clipAction(animClip);
+            action.timeScale = 1.02 + (i % 3) * 0.06;
+            action.play();
+            mixer.setTime(i * 0.72); // Stagger wing flap timing across the flock
+            skyMixers.push(mixer);
           }
-        });
 
-        // The phoenix model center of mass is at (-290, 266, 3.8); offset inside wrapper to pivot naturally
-        clonedBird.position.set(290, -266, 3.8);
-        // Bird head faces +X in model coordinates; rotate Y so it aligns with forward tangent (-Z)
-        clonedBird.rotation.y = -Math.PI * 0.5;
+          skyGroup.add(wrapper);
+          loadedGroups.push(wrapper);
 
-        const wrapper = new THREE.Group();
-        wrapper.add(clonedBird);
+          // Dynamic sparkling rose-gold silver tether geometry
+          const tetherGeo = createTetherBufferGeometry(20, 6);
+          geometries.push(tetherGeo);
+          const tetherMesh = new THREE.Mesh(tetherGeo, tetherShaderMat);
+          tetherMesh.renderOrder = 2;
+          skyGroup.add(tetherMesh);
 
-        // Scale factor: calibrated ~2.0m wingspan
-        const scale = 0.0022;
-        wrapper.scale.setScalar(scale);
+          // Clasps at both ends
+          const topClasp = new THREE.Mesh(claspRingGeo, roseGoldClaspMat);
+          const botClasp = new THREE.Mesh(claspRingGeo, roseGoldClaspMat);
+          skyGroup.add(topClasp);
+          skyGroup.add(botClasp);
 
-        if (animClip) {
-          const mixer = new THREE.AnimationMixer(clonedBird);
-          const action = mixer.clipAction(animClip);
-          action.timeScale = 1.02 + (i % 3) * 0.06;
-          action.play();
-          mixer.setTime(i * 0.72); // Stagger wing flap timing across the flock
-          mixers.push(mixer);
+          // 3 Diamond sparkle gems along each tether
+          const sparkleGems: THREE.Mesh[] = [];
+          for (let g = 0; g < 3; g += 1) {
+            const gem = new THREE.Mesh(gemGeo, gemSparkleMat);
+            skyGroup.add(gem);
+            sparkleGems.push(gem);
+          }
+
+          phoenixCarriers.push({
+            wrapper,
+            birdIndex: i,
+            tetherGeo,
+            tetherMesh,
+            topClasp,
+            botClasp,
+            sparkleGems,
+          });
         }
-
-        skyGroup.add(wrapper);
-        loadedGroups.push(wrapper);
-
-        // Dynamic sparkling rose-gold silver tether geometry
-        const tetherGeo = createTetherBufferGeometry(20, 6);
-        geometries.push(tetherGeo);
-        const tetherMesh = new THREE.Mesh(tetherGeo, tetherShaderMat);
-        tetherMesh.renderOrder = 2;
-        skyGroup.add(tetherMesh);
-
-        // Clasps at both ends
-        const topClasp = new THREE.Mesh(claspRingGeo, roseGoldClaspMat);
-        const botClasp = new THREE.Mesh(claspRingGeo, roseGoldClaspMat);
-        skyGroup.add(topClasp);
-        skyGroup.add(botClasp);
-
-        // 3 Diamond sparkle gems along each tether
-        const sparkleGems: THREE.Mesh[] = [];
-        for (let g = 0; g < 3; g += 1) {
-          const gem = new THREE.Mesh(gemGeo, gemSparkleMat);
-          skyGroup.add(gem);
-          sparkleGems.push(gem);
-        }
-
-        phoenixCarriers.push({
-          wrapper,
-          birdIndex: i,
-          tetherGeo,
-          tetherMesh,
-          topClasp,
-          botClasp,
-          sparkleGems,
-        });
-      }
-    },
-    undefined,
-    (err) => {
-      console.warn('Phoenix bird GLB load:', err);
-    },
-  );
+      },
+      undefined,
+      (err) => {
+        trackLoadEnd();
+        console.warn('Phoenix bird GLB load:', err);
+      },
+    );
+  };
 
   // =========================================================================
   // REALM 2: UNDERWATER REEF — Voronoi Caustics, Snell's Window, God Rays, Geology Reef
@@ -1188,7 +1318,7 @@ export function createShowcaseRealms(
   seabedMesh.position.set(0, -12.6, 2.0);
   waterGroup.add(seabedMesh);
 
-  // 3. Diagonal God Rays with Fresnel Edge Softening (zero polygon seams!)
+  // 3. Diagonal God Rays with Fresnel Edge Softening (InstancedMesh: 1 draw call)
   const rayGeo = new THREE.CylinderGeometry(0.65, 2.15, 10.6, 16, 1, true);
   geometries.push(rayGeo);
 
@@ -1206,8 +1336,14 @@ export function createShowcaseRealms(
       varying vec3 vViewDir;
       void main() {
         vUv = uv;
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        vNormalV = normalize(normalMatrix * normal);
+        vec4 localPos = vec4(position, 1.0);
+        vec3 localNormal = normal;
+        #ifdef USE_INSTANCING
+          localPos = instanceMatrix * localPos;
+          localNormal = mat3(instanceMatrix) * localNormal;
+        #endif
+        vec4 mvPos = modelViewMatrix * localPos;
+        vNormalV = normalize(normalMatrix * localNormal);
         vViewDir = normalize(-mvPos.xyz);
         gl_Position = projectionMatrix * mvPos;
       }
@@ -1237,15 +1373,20 @@ export function createShowcaseRealms(
     [4.1, -7.6, 1.6],
     [0.2, -7.6, 3.4],
   ];
+  const rayInstMesh = new THREE.InstancedMesh(rayGeo, rayMat, rayPositions.length);
   rayPositions.forEach(([rx, ry, rz], idx) => {
-    const shaft = new THREE.Mesh(rayGeo, rayMat);
-    shaft.position.set(rx, ry, rz);
-    shaft.rotation.set(0.12, idx * 0.4, -0.18);
-    waterGroup.add(shaft);
+    _instDummy.position.set(rx, ry, rz);
+    _instDummy.rotation.set(0.12, idx * 0.4, -0.18);
+    _instDummy.scale.setScalar(1);
+    _instDummy.updateMatrix();
+    rayInstMesh.setMatrixAt(idx, _instDummy.matrix);
   });
+  rayInstMesh.instanceMatrix.needsUpdate = true;
+  rayInstMesh.computeBoundingSphere();
+  waterGroup.add(rayInstMesh);
 
   // 4. Authentic Corals (4 GLB Models: coral_bomen, fan_coral, coral_piece, lowpoly_pack) & Swaying Kelp
-  // Swaying Kelp Frond ShaderMaterial (Vertex Shader oscillation)
+  // Swaying Kelp Frond ShaderMaterial (InstancedMesh: 1 draw call for all 42 fronds)
   const kelpShaderMat = new THREE.ShaderMaterial({
     side: THREE.DoubleSide,
     uniforms: {
@@ -1258,11 +1399,20 @@ export function createShowcaseRealms(
         vUv = uv;
         vec3 pos = position;
         float heightFactor = uv.y;
-        float swayX = sin(uTime * 1.6 + pos.y * 1.2) * heightFactor * 0.22;
-        float swayZ = cos(uTime * 1.2 + pos.y * 0.9) * heightFactor * 0.12;
+        float phase = 0.0;
+        #ifdef USE_INSTANCING
+          vec4 baseWorld = modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+          phase = baseWorld.x * 0.73 + baseWorld.z * 0.61;
+        #endif
+        float swayX = sin(uTime * 1.6 + pos.y * 1.2 + phase) * heightFactor * 0.22;
+        float swayZ = cos(uTime * 1.2 + pos.y * 0.9 + phase) * heightFactor * 0.12;
         pos.x += swayX;
         pos.z += swayZ;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+        vec4 localPos = vec4(pos, 1.0);
+        #ifdef USE_INSTANCING
+          localPos = instanceMatrix * localPos;
+        #endif
+        gl_Position = projectionMatrix * modelViewMatrix * localPos;
       }
     `,
     fragmentShader: /* glsl */ `
@@ -1309,362 +1459,284 @@ export function createShowcaseRealms(
     [-5.2, 5.5],
     [5.4, 5.8],
   ];
+  const kelpInstMesh = new THREE.InstancedMesh(kelpGeo, kelpShaderMat, kelpSpawns.length * 2);
+  let kelpIdx = 0;
   kelpSpawns.forEach(([kx, kz], idx) => {
     const ky = getSeabedElevation(kx, kz);
     for (let k = 0; k < 2; k += 1) {
-      const kelp = new THREE.Mesh(kelpGeo, kelpShaderMat);
-      kelp.position.set(kx + (k - 0.5) * 0.45, ky, kz);
-      kelp.rotation.y = idx * 1.1 + k * 1.4;
-      kelp.scale.y = 0.85 + (idx % 3) * 0.28;
-      waterGroup.add(kelp);
+      _instDummy.position.set(kx + (k - 0.5) * 0.45, ky, kz);
+      _instDummy.rotation.set(0, idx * 1.1 + k * 1.4, 0);
+      _instDummy.scale.set(1, 0.85 + (idx % 3) * 0.28, 1);
+      _instDummy.updateMatrix();
+      kelpInstMesh.setMatrixAt(kelpIdx++, _instDummy.matrix);
     }
   });
+  kelpInstMesh.instanceMatrix.needsUpdate = true;
+  kelpInstMesh.computeBoundingSphere();
+  waterGroup.add(kelpInstMesh);
 
   // =========================================================================
   // 4.1 Model 1: coral_bomen_kappen_gezond.glb (Healthy coral tree colonies with animated reef fish)
-  // Distributed evenly across background horizon, wings, and center gallery
   const coralTreeConfigs = [
-    // Flanking the photos with breathing room
     { x: -4.2, z: 0.5, scale: 0.052, rotY: 0.45, animSpeed: 1.0, animOffset: 0.0 },
     { x: 4.4, z: 0.9, scale: 0.046, rotY: -1.25, animSpeed: 0.92, animOffset: 2.2 },
-    // Deep background horizon
     { x: -9.5, z: -8.0, scale: 0.056, rotY: 1.1, animSpeed: 0.95, animOffset: 4.1 },
     { x: 1.5, z: -9.2, scale: 0.062, rotY: 2.4, animSpeed: 1.05, animOffset: 1.5 },
     { x: 10.5, z: -7.5, scale: 0.050, rotY: -0.8, animSpeed: 0.88, animOffset: 3.3 },
-    // Left and Right wide wings
     { x: -14.0, z: 1.2, scale: 0.054, rotY: 0.75, animSpeed: 1.02, animOffset: 5.0 },
     { x: 13.5, z: 2.0, scale: 0.052, rotY: -1.45, animSpeed: 0.96, animOffset: 2.8 },
   ];
 
-  gltfLoader.load(
-    '/models/coral_bomen_kappen_gezond.glb',
-    (gltf) => {
-      // Pre-traverse master scene once to enable shadows
-      gltf.scene.traverse((child) => {
-        if ((child as THREE.Mesh).isMesh) {
-          child.castShadow = !isSoftwareGl;
-          child.receiveShadow = !isSoftwareGl;
-        }
-      });
-
-      coralTreeConfigs.forEach((cfg, idx) => {
-        const colony = idx === 0 ? gltf.scene : SkeletonUtils.clone(gltf.scene);
-        loadedGroups.push(colony);
-        colony.scale.setScalar(cfg.scale);
-        const y = getSeabedElevation(cfg.x, cfg.z) + 0.05;
-        colony.position.set(cfg.x, y, cfg.z);
-        colony.rotation.set(0, cfg.rotY, 0);
-        waterGroup.add(colony);
-
-        if (gltf.animations && gltf.animations.length > 0) {
-          const mixer = new THREE.AnimationMixer(colony);
-          gltf.animations.forEach((clip) => {
-            const action = mixer.clipAction(clip);
-            action.timeScale = cfg.animSpeed;
-            action.play();
-          });
-          mixer.setTime(cfg.animOffset);
-          mixers.push(mixer);
-        }
-      });
-    },
-    undefined,
-    (err) => console.warn('Coral bomen GLB load error:', err),
-  );
-
-  // 4.2 Model 2: fan_coral_med.glb (Luminous multi-hued sea fan corals: orange, violet, white, yellow)
-  // Distributed evenly across all zones: background, left & right flanks, and foreground
   const fanConfigs = [
-    // Deep background horizon
-    { x: -14.5, z: -7.0, scale: 0.15, rot: [0.05, 0.4, 0] },
-    { x: -8.5, z: -8.8, scale: 0.14, rot: [-0.04, 1.2, 0.03] },
-    { x: -3.8, z: -6.5, scale: 0.15, rot: [0.03, -0.6, 0] },
-    { x: 0.8, z: -7.5, scale: 0.13, rot: [0.04, 2.1, -0.05] },
-    { x: 5.5, z: -8.5, scale: 0.16, rot: [-0.04, -1.2, 0] },
-    { x: 12.5, z: -6.8, scale: 0.14, rot: [0.05, 0.9, 0] },
-    // Left wing
-    { x: -16.5, z: 2.8, scale: 0.16, rot: [0.06, 0.5, -0.04] },
-    { x: -12.0, z: -1.2, scale: 0.14, rot: [-0.05, -0.8, 0.05] },
-    { x: -9.8, z: 4.5, scale: 0.15, rot: [0.04, 1.4, 0] },
-    { x: -6.5, z: 1.0, scale: 0.13, rot: [-0.03, 0.7, 0.04] },
-    // Right wing
-    { x: 7.2, z: -1.5, scale: 0.14, rot: [0.05, -0.9, 0] },
-    { x: 9.8, z: 3.2, scale: 0.15, rot: [-0.04, 1.1, 0.03] },
-    { x: 12.8, z: -0.5, scale: 0.13, rot: [0.03, -1.4, 0] },
-    { x: 15.5, z: 3.5, scale: 0.16, rot: [-0.05, 0.6, -0.03] },
-    // Center / midground & foreground — sparser with clean breathing space below photos
-    { x: -4.6, z: 2.6, scale: 0.13, rot: [0.08, 0.65, -0.05] },
-    { x: 4.5, z: 2.2, scale: 0.12, rot: [-0.06, -0.85, 0.05] },
-    { x: -5.0, z: 5.5, scale: 0.12, rot: [0.03, 1.0, 0] },
-    { x: 5.2, z: 5.2, scale: 0.13, rot: [-0.05, -1.3, 0.03] },
-  ];
+    { x: -14.5, z: -7.0, scale: 0.15, rotX: 0.05, rotY: 0.4, rotZ: 0 },
+    { x: -8.5, z: -8.8, scale: 0.14, rotX: -0.04, rotY: 1.2, rotZ: 0.03 },
+    { x: -3.8, z: -6.5, scale: 0.15, rotX: 0.03, rotY: -0.6, rotZ: 0 },
+    { x: 0.8, z: -7.5, scale: 0.13, rotX: 0.04, rotY: 2.1, rotZ: -0.05 },
+    { x: 5.5, z: -8.5, scale: 0.16, rotX: -0.04, rotY: -1.2, rotZ: 0 },
+    { x: 12.5, z: -6.8, scale: 0.14, rotX: 0.05, rotY: 0.9, rotZ: 0 },
+    { x: -16.5, z: 2.8, scale: 0.16, rotX: 0.06, rotY: 0.5, rotZ: -0.04 },
+    { x: -12.0, z: -1.2, scale: 0.14, rotX: -0.05, rotY: -0.8, rotZ: 0.05 },
+    { x: -9.8, z: 4.5, scale: 0.15, rotX: 0.04, rotY: 1.4, rotZ: 0 },
+    { x: -6.5, z: 1.0, scale: 0.13, rotX: -0.03, rotY: 0.7, rotZ: 0.04 },
+    { x: 7.2, z: -1.5, scale: 0.14, rotX: 0.05, rotY: -0.9, rotZ: 0 },
+    { x: 9.8, z: 3.2, scale: 0.15, rotX: -0.04, rotY: 1.1, rotZ: 0.03 },
+    { x: 12.8, z: -0.5, scale: 0.13, rotX: 0.03, rotY: -1.4, rotZ: 0 },
+    { x: 15.5, z: 3.5, scale: 0.16, rotX: -0.05, rotY: 0.6, rotZ: -0.03 },
+    { x: -4.6, z: 2.6, scale: 0.13, rotX: 0.08, rotY: 0.65, rotZ: -0.05 },
+    { x: 4.5, z: 2.2, scale: 0.12, rotX: -0.06, rotY: -0.85, rotZ: 0.05 },
+    { x: -5.0, z: 5.5, scale: 0.12, rotX: 0.03, rotY: 1.0, rotZ: 0 },
+    { x: 5.2, z: 5.2, scale: 0.13, rotX: -0.05, rotY: -1.3, rotZ: 0.03 },
+  ].map((c) => ({ ...c, y: getSeabedElevation(c.x, c.z) + 0.08 }));
 
-  gltfLoader.load(
-    '/models/fan_coral_med.glb',
-    (gltf) => {
-      gltf.scene.traverse((child) => {
-        if ((child as THREE.Mesh).isMesh) {
-          child.castShadow = !isSoftwareGl;
-          child.receiveShadow = !isSoftwareGl;
-        }
-      });
-
-      fanConfigs.forEach((cfg, idx) => {
-        const fan = idx === 0 ? gltf.scene : gltf.scene.clone();
-        loadedGroups.push(fan);
-        fan.scale.setScalar(cfg.scale);
-        const y = getSeabedElevation(cfg.x, cfg.z) + 0.08;
-        fan.position.set(cfg.x, y, cfg.z);
-        fan.rotation.set(cfg.rot[0], cfg.rot[1], cfg.rot[2]);
-        waterGroup.add(fan);
-      });
-    },
-    undefined,
-    (err) => console.warn('Fan coral GLB load error:', err),
-  );
-
-  // 4.3 Model 3: coral_piece.glb (High-detail branching & brain coral formations)
-  // Distributed evenly as reef spines and rocky coral outcroppings
   const pieceConfigs = [
-    // Deep background
     { x: -12.5, z: -8.2, scale: 0.44, rotY: 0.4 },
     { x: -7.2, z: -6.5, scale: 0.38, rotY: -1.1 },
     { x: -2.0, z: -5.0, scale: 0.42, rotY: 1.8 },
     { x: 3.6, z: -5.8, scale: 0.40, rotY: -0.5 },
     { x: 8.5, z: -7.2, scale: 0.46, rotY: 0.9 },
     { x: 13.8, z: -7.8, scale: 0.42, rotY: -1.6 },
-    // Left wing
     { x: -15.5, z: 1.5, scale: 0.45, rotY: 0.8 },
     { x: -11.5, z: 3.2, scale: 0.38, rotY: -0.6 },
     { x: -8.2, z: -0.8, scale: 0.42, rotY: 1.3 },
     { x: -5.5, z: 3.8, scale: 0.40, rotY: -1.4 },
-    // Right wing
     { x: 6.5, z: 1.8, scale: 0.42, rotY: -0.7 },
     { x: 8.5, z: -2.2, scale: 0.45, rotY: 1.2 },
     { x: 11.8, z: 1.8, scale: 0.38, rotY: -1.5 },
     { x: 14.5, z: 0.2, scale: 0.44, rotY: 0.5 },
-    // Center / midground & foreground — sparser accents flanking the photo arc
     { x: -3.8, z: 2.4, scale: 0.36, rotY: 0.8 },
     { x: 3.6, z: 2.2, scale: 0.34, rotY: -1.4 },
-  ];
+  ].map((c) => ({ ...c, y: getSeabedElevation(c.x, c.z) + 0.08 }));
 
-  gltfLoader.load(
-    '/models/coral_piece.glb',
-    (gltf) => {
-      gltf.scene.traverse((child) => {
-        if ((child as THREE.Mesh).isMesh) {
-          child.castShadow = !isSoftwareGl;
-          child.receiveShadow = !isSoftwareGl;
-        }
-      });
-
-      pieceConfigs.forEach((cfg, idx) => {
-        const piece = idx === 0 ? gltf.scene : gltf.scene.clone();
-        loadedGroups.push(piece);
-        piece.scale.setScalar(cfg.scale);
-        const y = getSeabedElevation(cfg.x, cfg.z) + 0.08;
-        piece.position.set(cfg.x, y, cfg.z);
-        piece.rotation.set(0, cfg.rotY, 0);
-        waterGroup.add(piece);
-      });
-    },
-    undefined,
-    (err) => console.warn('Coral piece GLB load error:', err),
-  );
-
-  // 4.4 Model 4: lowpoly_coral_pack.glb (Diverse shell & tube coral clusters across sandy dunes)
-  // Distributed evenly along seabed slopes and foreground view
   const packConfigs = [
-    // Deep background
     { x: -10.5, z: -9.0, scale: 1.15, rotY: 0.6 },
     { x: -4.8, z: -7.8, scale: 1.25, rotY: -1.2 },
     { x: 2.2, z: -8.2, scale: 1.10, rotY: 1.9 },
     { x: 9.2, z: -8.5, scale: 1.20, rotY: -0.4 },
-    // Left wing
     { x: -14.2, z: 2.2, scale: 1.20, rotY: 0.9 },
     { x: -10.5, z: 0.5, scale: 1.15, rotY: -0.7 },
     { x: -8.0, z: 4.2, scale: 1.30, rotY: 1.4 },
     { x: -5.8, z: 6.2, scale: 1.10, rotY: -1.1 },
-    // Right wing
     { x: 7.5, z: 3.2, scale: 1.25, rotY: -0.8 },
     { x: 10.8, z: 0.4, scale: 1.10, rotY: 1.6 },
     { x: 13.5, z: 2.5, scale: 1.20, rotY: -1.3 },
     { x: 8.2, z: 6.2, scale: 1.15, rotY: 0.5 },
-    // Center / midground & foreground — sparser accents leaving clean seabed below photos
     { x: -3.8, z: 4.4, scale: 1.0, rotY: -0.7 },
     { x: 3.8, z: 4.2, scale: 1.05, rotY: 1.8 },
-  ];
+  ].map((c) => ({ ...c, y: getSeabedElevation(c.x, c.z) + 0.08 }));
 
-  gltfLoader.load(
-    '/models/lowpoly_coral_pack.glb',
-    (gltf) => {
-      gltf.scene.traverse((child) => {
-        if ((child as THREE.Mesh).isMesh) {
-          child.castShadow = !isSoftwareGl;
-          child.receiveShadow = !isSoftwareGl;
+  // Lazily load all Underwater GLB models & WebP fish textures when entering Underwater realm
+  const loadUnderwaterRealmAssets = () => {
+    trackLoadStart();
+    gltfLoader.load(
+      resolveAssetUrl('/models/coral_bomen_kappen_gezond.glb'),
+      (gltf) => {
+        trackLoadEnd();
+        if (disposed) {
+          disposeObjectTree(gltf.scene);
+          return;
         }
+        gltf.scene.traverse((child) => {
+          if ((child as THREE.Mesh).isMesh) {
+            child.castShadow = false;
+            child.receiveShadow = !isSoftwareGl;
+          }
+        });
+
+        coralTreeConfigs.forEach((cfg, idx) => {
+          const colony = idx === 0 ? gltf.scene : SkeletonUtils.clone(gltf.scene);
+          loadedGroups.push(colony);
+          colony.scale.setScalar(cfg.scale);
+          const y = getSeabedElevation(cfg.x, cfg.z) + 0.05;
+          colony.position.set(cfg.x, y, cfg.z);
+          colony.rotation.set(0, cfg.rotY, 0);
+          waterGroup.add(colony);
+
+          if (gltf.animations && gltf.animations.length > 0) {
+            const mixer = new THREE.AnimationMixer(colony);
+            gltf.animations.forEach((clip) => {
+              const action = mixer.clipAction(clip);
+              action.timeScale = cfg.animSpeed;
+              action.play();
+            });
+            mixer.setTime(cfg.animOffset);
+            waterMixers.push(mixer);
+          }
+        });
+      },
+      undefined,
+      (err) => {
+        trackLoadEnd();
+        console.warn('Coral bomen GLB load error:', err);
+      },
+    );
+
+    trackLoadStart();
+    gltfLoader.load(
+      resolveAssetUrl('/models/fan_coral_med.glb'),
+      (gltf) => {
+        trackLoadEnd();
+        if (disposed) {
+          disposeObjectTree(gltf.scene);
+          return;
+        }
+        instantiateStaticGltf(gltf.scene, fanConfigs, waterGroup, {
+          castShadow: false,
+          receiveShadow: !isSoftwareGl,
+        });
+      },
+      undefined,
+      (err) => {
+        trackLoadEnd();
+        console.warn('Fan coral GLB load error:', err);
+      },
+    );
+
+    trackLoadStart();
+    gltfLoader.load(
+      resolveAssetUrl('/models/coral_piece.glb'),
+      (gltf) => {
+        trackLoadEnd();
+        if (disposed) {
+          disposeObjectTree(gltf.scene);
+          return;
+        }
+        instantiateStaticGltf(gltf.scene, pieceConfigs, waterGroup, {
+          castShadow: false,
+          receiveShadow: !isSoftwareGl,
+        });
+      },
+      undefined,
+      (err) => {
+        trackLoadEnd();
+        console.warn('Coral piece GLB load error:', err);
+      },
+    );
+
+    trackLoadStart();
+    gltfLoader.load(
+      resolveAssetUrl('/models/lowpoly_coral_pack.glb'),
+      (gltf) => {
+        trackLoadEnd();
+        if (disposed) {
+          disposeObjectTree(gltf.scene);
+          return;
+        }
+        instantiateStaticGltf(gltf.scene, packConfigs, waterGroup, {
+          castShadow: false,
+          receiveShadow: !isSoftwareGl,
+        });
+      },
+      undefined,
+      (err) => {
+        trackLoadEnd();
+        console.warn('Lowpoly coral pack GLB load error:', err);
+      },
+    );
+
+    // 5. School of Tropical Reef Fish (optimized WebP diffuse maps shared across all 3 schools)
+    const fishDiffuseMaps = [
+      '/models/animated-swimming-tropical-fish-school-loop/textures/gltf_embedded_0.webp',
+      '/models/animated-swimming-tropical-fish-school-loop/textures/gltf_embedded_5.webp',
+      '/models/animated-swimming-tropical-fish-school-loop/textures/gltf_embedded_9.webp',
+      '/models/animated-swimming-tropical-fish-school-loop/textures/gltf_embedded_13.webp',
+    ].map((path) => {
+      const tex = textureLoader.load(resolveAssetUrl(path));
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.flipY = false;
+      textures.push(tex);
+      return tex;
+    });
+
+    const sharedFishMaterials = fishDiffuseMaps.map((map) => {
+      const mat = new THREE.MeshStandardMaterial({
+        map,
+        color: new THREE.Color('#ffffff'),
+        roughness: 0.32,
+        metalness: 0.1,
+        envMapIntensity: 0.9,
+        emissiveMap: map,
+        emissive: new THREE.Color('#ffffff'),
+        emissiveIntensity: 0.12,
+        side: THREE.DoubleSide,
       });
+      materials.push(mat);
+      return mat;
+    });
 
-      packConfigs.forEach((cfg, idx) => {
-        const pack = idx === 0 ? gltf.scene : gltf.scene.clone();
-        loadedGroups.push(pack);
-        pack.scale.setScalar(cfg.scale);
-        const y = getSeabedElevation(cfg.x, cfg.z) + 0.08;
-        pack.position.set(cfg.x, y, cfg.z);
-        pack.rotation.set(0, cfg.rotY, 0);
-        waterGroup.add(pack);
-      });
-    },
-    undefined,
-    (err) => console.warn('Lowpoly coral pack GLB load error:', err),
-  );
-
-  // 5. School of Tropical Reef Fish: Authentic animated-swimming-tropical-fish-school-loop
-  const fishDiffuseMaps = [
-    textureLoader.load('/models/animated-swimming-tropical-fish-school-loop/textures/gltf_embedded_0.png'),
-    textureLoader.load('/models/animated-swimming-tropical-fish-school-loop/textures/gltf_embedded_5.png'),
-    textureLoader.load('/models/animated-swimming-tropical-fish-school-loop/textures/gltf_embedded_9.png'),
-    textureLoader.load('/models/animated-swimming-tropical-fish-school-loop/textures/gltf_embedded_13.png'),
-  ];
-  fishDiffuseMaps.forEach((tex) => {
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.flipY = false;
-    textures.push(tex);
-  });
-
-  const fishSpecies = [
-    { color: '#ff8442', emissive: '#ea580c', roughness: 0.35, metalness: 0.12 }, // Clownfish / Coral orange
-    { color: '#facc15', emissive: '#ca8a04', roughness: 0.32, metalness: 0.15 }, // Yellow Tang canary gold
-    { color: '#38bdf8', emissive: '#0284c7', roughness: 0.36, metalness: 0.10 }, // Regal Blue Tang
-    { color: '#f472b6', emissive: '#db2777', roughness: 0.38, metalness: 0.14 }, // Magenta Coral Fairy
-  ];
-
-  gltfLoader.load(
-    '/models/animated-swimming-tropical-fish-school-loop/source/School of fish.glb',
-    (gltf) => {
-      const fishScene = gltf.scene;
-      loadedGroups.push(fishScene);
-      // Scaled down to authentic tropical reef fish size (~25-45cm)
-      fishScene.scale.setScalar(0.045);
-      fishScene.position.set(0, -9.6, 2.4);
-
+    const applySharedFishMaterials = (rootObj: THREE.Object3D) => {
       let mIdx = 0;
-      fishScene.traverse((child) => {
+      rootObj.traverse((child) => {
         if ((child as THREE.Mesh).isMesh) {
           const m = child as THREE.Mesh;
-          m.castShadow = !isSoftwareGl;
+          m.castShadow = false;
           m.receiveShadow = !isSoftwareGl;
-          const idx = mIdx % 4;
+          m.material = sharedFishMaterials[mIdx % sharedFishMaterials.length];
           mIdx += 1;
-          const fishMat = new THREE.MeshStandardMaterial({
-            map: fishDiffuseMaps[idx],
-            color: new THREE.Color('#ffffff'), // Preserve authentic vibrant multi-color texture
-            roughness: 0.32,
-            metalness: 0.1,
-            envMapIntensity: 0.9,
-            emissiveMap: fishDiffuseMaps[idx],
-            emissive: new THREE.Color('#ffffff'),
-            emissiveIntensity: 0.12, // Subtle underwater luminescence to pop in deep water
-            side: THREE.DoubleSide,
-          });
-          materials.push(fishMat);
-          m.material = fishMat;
         }
       });
-      waterGroup.add(fishScene);
+    };
 
-      if (gltf.animations && gltf.animations.length > 0) {
-        const fishMixer = new THREE.AnimationMixer(fishScene);
-        const action = fishMixer.clipAction(gltf.animations[0]);
-        action.play();
-        mixers.push(fishMixer);
-      }
-
-      // Secondary complementary swimming school on a contrasting reef patrol path
-      const fishScene2 = SkeletonUtils.clone(gltf.scene);
-      loadedGroups.push(fishScene2);
-      fishScene2.scale.setScalar(0.035);
-      fishScene2.position.set(-1.8, -10.0, 1.2);
-      fishScene2.rotation.y = Math.PI * 0.85;
-
-      let mIdx2 = 0;
-      fishScene2.traverse((child) => {
-        if ((child as THREE.Mesh).isMesh) {
-          const m = child as THREE.Mesh;
-          m.castShadow = !isSoftwareGl;
-          m.receiveShadow = !isSoftwareGl;
-          const idx = mIdx2 % 4;
-          mIdx2 += 1;
-          const fishMat = new THREE.MeshStandardMaterial({
-            map: fishDiffuseMaps[idx],
-            color: new THREE.Color('#ffffff'),
-            roughness: 0.32,
-            metalness: 0.1,
-            envMapIntensity: 0.9,
-            emissiveMap: fishDiffuseMaps[idx],
-            emissive: new THREE.Color('#ffffff'),
-            emissiveIntensity: 0.12,
-            side: THREE.DoubleSide,
-          });
-          materials.push(fishMat);
-          m.material = fishMat;
+    trackLoadStart();
+    gltfLoader.load(
+      resolveAssetUrl('/models/animated-swimming-tropical-fish-school-loop/source/School of fish.glb'),
+      (gltf) => {
+        trackLoadEnd();
+        if (disposed) {
+          disposeObjectTree(gltf.scene);
+          return;
         }
-      });
-      waterGroup.add(fishScene2);
+        const schoolConfigs = [
+          { pos: [0, -9.6, 2.4], scale: 0.045, rotY: 0, timeScale: 1.0, offset: 0 },
+          { pos: [-1.8, -10.0, 1.2], scale: 0.035, rotY: Math.PI * 0.85, timeScale: 1.12, offset: 14.0 },
+          { pos: [2.5, -9.2, -4.5], scale: 0.038, rotY: -Math.PI * 0.45, timeScale: 1.05, offset: 7.0 },
+        ];
 
-      if (gltf.animations && gltf.animations.length > 0) {
-        const fishMixer2 = new THREE.AnimationMixer(fishScene2);
-        const action2 = fishMixer2.clipAction(gltf.animations[0]);
-        action2.timeScale = 1.12;
-        action2.play();
-        fishMixer2.setTime(14.0);
-        mixers.push(fishMixer2);
-      }
+        schoolConfigs.forEach((cfg, idx) => {
+          const school = idx === 0 ? gltf.scene : SkeletonUtils.clone(gltf.scene);
+          loadedGroups.push(school);
+          school.scale.setScalar(cfg.scale);
+          school.position.set(cfg.pos[0], cfg.pos[1], cfg.pos[2]);
+          school.rotation.y = cfg.rotY;
+          applySharedFishMaterials(school);
+          waterGroup.add(school);
 
-      // Tertiary school cruising through the deep background reef horizon
-      const fishScene3 = SkeletonUtils.clone(gltf.scene);
-      loadedGroups.push(fishScene3);
-      fishScene3.scale.setScalar(0.038);
-      fishScene3.position.set(2.5, -9.2, -4.5);
-      fishScene3.rotation.y = -Math.PI * 0.45;
-
-      let mIdx3 = 0;
-      fishScene3.traverse((child) => {
-        if ((child as THREE.Mesh).isMesh) {
-          const m = child as THREE.Mesh;
-          m.castShadow = !isSoftwareGl;
-          m.receiveShadow = !isSoftwareGl;
-          const idx = mIdx3 % 4;
-          mIdx3 += 1;
-          const fishMat = new THREE.MeshStandardMaterial({
-            map: fishDiffuseMaps[idx],
-            color: new THREE.Color('#ffffff'),
-            roughness: 0.32,
-            metalness: 0.1,
-            envMapIntensity: 0.9,
-            emissiveMap: fishDiffuseMaps[idx],
-            emissive: new THREE.Color('#ffffff'),
-            emissiveIntensity: 0.12,
-            side: THREE.DoubleSide,
-          });
-          materials.push(fishMat);
-          m.material = fishMat;
-        }
-      });
-      waterGroup.add(fishScene3);
-
-      if (gltf.animations && gltf.animations.length > 0) {
-        const fishMixer3 = new THREE.AnimationMixer(fishScene3);
-        const action3 = fishMixer3.clipAction(gltf.animations[0]);
-        action3.timeScale = 1.05;
-        action3.play();
-        fishMixer3.setTime(7.0);
-        mixers.push(fishMixer3);
-      }
-    },
-    undefined,
-    (err) => console.warn('School of fish GLB load:', err),
-  );
+          if (gltf.animations && gltf.animations.length > 0) {
+            const fishMixer = new THREE.AnimationMixer(school);
+            const action = fishMixer.clipAction(gltf.animations[0]);
+            action.timeScale = cfg.timeScale;
+            action.play();
+            if (cfg.offset > 0) fishMixer.setTime(cfg.offset);
+            waterMixers.push(fishMixer);
+          }
+        });
+      },
+      undefined,
+      (err) => {
+        trackLoadEnd();
+        console.warn('School of fish GLB load:', err);
+      },
+    );
+  };
 
   // 7. 44 Rising Translucent Underwater Bubbles (InstancedMesh)
   const bubbleCount = 44;
@@ -1799,97 +1871,292 @@ export function createShowcaseRealms(
     baseRotX: number;
   }> = [];
 
-  // 1. Coconut Palm Trees (coconut_palm.glb) loaded onto Cat Island
-  gltfLoader.load(
-    '/models/coconut_palm.glb',
-    (gltf) => {
-      const palmTemplate = gltf.scene;
-      loadedGroups.push(palmTemplate);
-      palmTemplate.traverse((child: any) => {
-        if (child.isMesh) {
-          child.castShadow = true;
-          child.receiveShadow = true;
+  const grassSpawns = [
+    { x: -0.85, z: 2.05, scale: 0.24, rotY: 0.3 },
+    { x: 1.35, z: 1.85, scale: 0.26, rotY: 1.2 },
+    { x: -1.95, z: 1.25, scale: 0.22, rotY: 2.4 },
+    { x: -2.55, z: 0.45, scale: 0.25, rotY: 0.8 },
+    { x: -3.15, z: 2.15, scale: 0.23, rotY: 1.9 },
+    { x: 0.65, z: 0.85, scale: 0.25, rotY: 2.8 },
+    { x: 2.25, z: 0.65, scale: 0.27, rotY: 0.5 },
+    { x: 2.85, z: 1.85, scale: 0.23, rotY: 1.6 },
+    { x: -1.35, z: -0.65, scale: 0.26, rotY: 3.0 },
+    { x: 1.85, z: -0.75, scale: 0.24, rotY: 0.9 },
+    { x: -0.45, z: -1.25, scale: 0.28, rotY: 2.1 },
+    { x: 0.85, z: -1.85, scale: 0.25, rotY: 1.4 },
+    { x: -2.15, z: -1.85, scale: 0.22, rotY: 0.2 },
+    { x: 3.15, z: 0.25, scale: 0.24, rotY: 2.7 },
+    { x: -3.65, z: -0.45, scale: 0.22, rotY: 1.1 },
+  ].map((s) => ({ ...s, y: getCatIslandElevation(s.x, s.z) - 0.04 }));
+
+  const animatedCats: Array<{
+    group: THREE.Group;
+    phase: number;
+    baseHeadY: number;
+    baseScale: number;
+  }> = [];
+
+  const loadCatIslandRealmAssets = () => {
+    // 1. Coconut Palm Trees (coconut_palm.glb) loaded onto Cat Island
+    trackLoadStart();
+    gltfLoader.load(
+      resolveAssetUrl('/models/coconut_palm.glb'),
+      (gltf) => {
+        trackLoadEnd();
+        if (disposed) {
+          disposeObjectTree(gltf.scene);
+          return;
         }
-      });
-
-      // Two graceful flanking palms framing the island view without obstructing photos or sky calligraphy
-      const palmConfigs = [
-        { x: -3.85, z: 1.15, scale: 0.75, rotY: 1.60, phase: 0.0 }, // Outer far-left flanking pier approach
-        { x: 3.65, z: 1.25, scale: 0.72, rotY: -1.45, phase: 1.8 }, // Outer far-right flanking rocky shoreline
-      ];
-
-      palmConfigs.forEach((cfg, idx) => {
-        const palm = idx === 0 ? palmTemplate : palmTemplate.clone();
-        if (idx > 0) loadedGroups.push(palm);
-        palm.scale.setScalar(cfg.scale);
-        const elev = getCatIslandElevation(cfg.x, cfg.z);
-        palm.position.set(cfg.x, elev - 0.06, cfg.z);
-        palm.rotation.y = cfg.rotY;
-        islandGroup.add(palm);
-
-        swayingPalms.push({
-          group: palm,
-          phase: cfg.phase,
-          baseRotZ: 0,
-          baseRotX: 0,
-        });
-      });
-    },
-    undefined,
-    (err) => console.warn('Coconut palm GLB load:', err),
-  );
-
-  // 2. Natural Coastal Grass and Reeds (grass.glb) loaded onto Cat Island
-  gltfLoader.load(
-    '/models/grass.glb',
-    (gltf) => {
-      const grassTemplate = gltf.scene;
-      loadedGroups.push(grassTemplate);
-      grassTemplate.traverse((child: any) => {
-        if (child.isMesh) {
-          if (child.name.toLowerCase().includes('base')) {
-            child.visible = false;
-          } else {
-            child.castShadow = true;
-            child.receiveShadow = true;
-            if (child.material) {
-              child.material.roughness = 0.88;
-            }
+        const palmTemplate = gltf.scene;
+        loadedGroups.push(palmTemplate);
+        palmTemplate.traverse((child: any) => {
+          if (child.isMesh) {
+            child.castShadow = !isSoftwareGl;
+            child.receiveShadow = !isSoftwareGl;
           }
+        });
+
+        // Two graceful flanking palms framing the island view without obstructing photos or sky calligraphy
+        const palmConfigs = [
+          { x: -3.85, z: 1.15, scale: 0.75, rotY: 1.60, phase: 0.0 },
+          { x: 3.65, z: 1.25, scale: 0.72, rotY: -1.45, phase: 1.8 },
+        ];
+
+        palmConfigs.forEach((cfg, idx) => {
+          const palm = idx === 0 ? palmTemplate : palmTemplate.clone();
+          if (idx > 0) loadedGroups.push(palm);
+          palm.scale.setScalar(cfg.scale);
+          const elev = getCatIslandElevation(cfg.x, cfg.z);
+          palm.position.set(cfg.x, elev - 0.06, cfg.z);
+          palm.rotation.y = cfg.rotY;
+          islandGroup.add(palm);
+
+          swayingPalms.push({
+            group: palm,
+            phase: cfg.phase,
+            baseRotZ: 0,
+            baseRotX: 0,
+          });
+        });
+      },
+      undefined,
+      (err) => {
+        trackLoadEnd();
+        console.warn('Coconut palm GLB load:', err);
+      },
+    );
+
+    // 2. Natural Coastal Grass and Reeds (grass.glb) instanced onto Cat Island (1 draw call!)
+    trackLoadStart();
+    gltfLoader.load(
+      resolveAssetUrl('/models/grass.glb'),
+      (gltf) => {
+        trackLoadEnd();
+        if (disposed) {
+          disposeObjectTree(gltf.scene);
+          return;
         }
-      });
+        instantiateStaticGltf(gltf.scene, grassSpawns, islandGroup, {
+          castShadow: false,
+          receiveShadow: !isSoftwareGl,
+          skipMesh: (mesh) => mesh.name.toLowerCase().includes('base'),
+          roughnessOverride: 0.88,
+        });
+      },
+      undefined,
+      (err) => {
+        trackLoadEnd();
+        console.warn('Grass GLB load:', err);
+      },
+    );
 
-      const grassSpawns = [
-        { x: -0.85, z: 2.05, s: 0.24, rot: 0.3 },
-        { x: 1.35, z: 1.85, s: 0.26, rot: 1.2 },
-        { x: -1.95, z: 1.25, s: 0.22, rot: 2.4 },
-        { x: -2.55, z: 0.45, s: 0.25, rot: 0.8 },
-        { x: -3.15, z: 2.15, s: 0.23, rot: 1.9 },
-        { x: 0.65, z: 0.85, s: 0.25, rot: 2.8 },
-        { x: 2.25, z: 0.65, s: 0.27, rot: 0.5 },
-        { x: 2.85, z: 1.85, s: 0.23, rot: 1.6 },
-        { x: -1.35, z: -0.65, s: 0.26, rot: 3.0 },
-        { x: 1.85, z: -0.75, s: 0.24, rot: 0.9 },
-        { x: -0.45, z: -1.25, s: 0.28, rot: 2.1 },
-        { x: 0.85, z: -1.85, s: 0.25, rot: 1.4 },
-        { x: -2.15, z: -1.85, s: 0.22, rot: 0.2 },
-        { x: 3.15, z: 0.25, s: 0.24, rot: 2.7 },
-        { x: -3.65, z: -0.45, s: 0.22, rot: 1.1 },
-      ];
+    // 3. British Shorthair Blue Cats
+    trackLoadStart();
+    gltfLoader.load(
+      resolveAssetUrl('/models/sitting-catbritish-shorthair-blue-cat/source/sitting_blue_cat.glb'),
+      (gltf) => {
+        trackLoadEnd();
+        if (disposed) {
+          disposeObjectTree(gltf.scene);
+          return;
+        }
+        const blueCat = gltf.scene;
+        loadedGroups.push(blueCat);
+        blueCat.scale.setScalar(0.82);
+        const b1X = -1.85;
+        const b1Z = 0.55;
+        const b1Y = getCatIslandElevation(b1X, b1Z);
+        blueCat.position.set(b1X, b1Y, b1Z);
+        blueCat.rotation.y = 0.75;
+        islandGroup.add(blueCat);
 
-      grassSpawns.forEach((spawn, idx) => {
-        const clump = idx === 0 ? grassTemplate : grassTemplate.clone();
-        if (idx > 0) loadedGroups.push(clump);
-        clump.scale.setScalar(spawn.s);
-        const elev = getCatIslandElevation(spawn.x, spawn.z);
-        clump.position.set(spawn.x, elev - 0.04, spawn.z);
-        clump.rotation.y = spawn.rot;
-        islandGroup.add(clump);
-      });
-    },
-    undefined,
-    (err) => console.warn('Grass GLB load:', err),
-  );
+        animatedCats.push({
+          group: blueCat,
+          phase: 1.1,
+          baseHeadY: blueCat.rotation.y,
+          baseScale: 0.82,
+        });
+
+        const blueCat2 = blueCat.clone();
+        loadedGroups.push(blueCat2);
+        blueCat2.scale.setScalar(0.78);
+        const b2X = -2.15;
+        const b2Z = -1.45;
+        const b2Y = getCatIslandElevation(b2X, b2Z);
+        blueCat2.position.set(b2X, b2Y, b2Z);
+        blueCat2.rotation.y = -0.45;
+        islandGroup.add(blueCat2);
+
+        animatedCats.push({
+          group: blueCat2,
+          phase: 2.8,
+          baseHeadY: blueCat2.rotation.y,
+          baseScale: 0.78,
+        });
+      },
+      undefined,
+      (err) => {
+        trackLoadEnd();
+        console.warn('British blue cat GLB load:', err);
+      },
+    );
+
+    // 4. Realistic Cats
+    trackLoadStart();
+    gltfLoader.load(
+      resolveAssetUrl('/models/cat.glb'),
+      (gltf) => {
+        trackLoadEnd();
+        if (disposed) {
+          disposeObjectTree(gltf.scene);
+          return;
+        }
+        const modelCat = gltf.scene;
+        loadedGroups.push(modelCat);
+        modelCat.scale.setScalar(0.22);
+        const m1X = -0.45;
+        const m1Z = 1.65;
+        const m1Y = getCatIslandElevation(m1X, m1Z);
+        modelCat.position.set(m1X, m1Y, m1Z);
+        modelCat.rotation.y = 0.35;
+        islandGroup.add(modelCat);
+
+        animatedCats.push({
+          group: modelCat,
+          phase: 0.2,
+          baseHeadY: modelCat.rotation.y,
+          baseScale: 0.22,
+        });
+
+        const modelCat2 = modelCat.clone();
+        loadedGroups.push(modelCat2);
+        modelCat2.scale.setScalar(0.20);
+        const m2X = -3.45;
+        const m2Z = -1.35;
+        const m2Y = getCatIslandElevation(m2X, m2Z);
+        modelCat2.position.set(m2X, m2Y, m2Z);
+        modelCat2.rotation.y = 1.2;
+        islandGroup.add(modelCat2);
+
+        animatedCats.push({
+          group: modelCat2,
+          phase: 1.9,
+          baseHeadY: modelCat2.rotation.y,
+          baseScale: 0.20,
+        });
+
+        const modelCat3 = modelCat.clone();
+        loadedGroups.push(modelCat3);
+        modelCat3.scale.setScalar(0.21);
+        const m3X = 3.15;
+        const m3Z = 2.25;
+        const m3Y = getCatIslandElevation(m3X, m3Z);
+        modelCat3.position.set(m3X, m3Y, m3Z);
+        modelCat3.rotation.y = -1.3;
+        islandGroup.add(modelCat3);
+
+        animatedCats.push({
+          group: modelCat3,
+          phase: 3.4,
+          baseHeadY: modelCat3.rotation.y,
+          baseScale: 0.21,
+        });
+      },
+      undefined,
+      (err) => {
+        trackLoadEnd();
+        console.warn('Model cat GLB load:', err);
+      },
+    );
+
+    // 5. Blissa Cats
+    trackLoadStart();
+    gltfLoader.load(
+      resolveAssetUrl('/models/blissa_cat.glb'),
+      (gltf) => {
+        trackLoadEnd();
+        if (disposed) {
+          disposeObjectTree(gltf.scene);
+          return;
+        }
+        const blissa = gltf.scene;
+        loadedGroups.push(blissa);
+        blissa.scale.setScalar(105.0);
+        const bl1X = 0.95;
+        const bl1Z = 2.15;
+        const bl1Y = getCatIslandElevation(bl1X, bl1Z);
+        blissa.position.set(bl1X, bl1Y, bl1Z);
+        blissa.rotation.y = 0.1;
+        islandGroup.add(blissa);
+
+        animatedCats.push({
+          group: blissa,
+          phase: 0.7,
+          baseHeadY: blissa.rotation.y,
+          baseScale: 105.0,
+        });
+
+        const blissa2 = blissa.clone();
+        loadedGroups.push(blissa2);
+        blissa2.scale.setScalar(110.0);
+        const bl2X = -0.15;
+        const bl2Z = -0.55;
+        const bl2Y = getCatIslandElevation(bl2X, bl2Z);
+        blissa2.position.set(bl2X, bl2Y, bl2Z);
+        blissa2.rotation.y = -0.15;
+        islandGroup.add(blissa2);
+
+        animatedCats.push({
+          group: blissa2,
+          phase: 2.1,
+          baseHeadY: blissa2.rotation.y,
+          baseScale: 110.0,
+        });
+
+        const blissa3 = blissa.clone();
+        loadedGroups.push(blissa3);
+        blissa3.scale.setScalar(100.0);
+        const bl3X = 1.65;
+        const bl3Z = 0.45;
+        const bl3Y = getCatIslandElevation(bl3X, bl3Z);
+        blissa3.position.set(bl3X, bl3Y, bl3Z);
+        blissa3.rotation.y = -0.85;
+        islandGroup.add(blissa3);
+
+        animatedCats.push({
+          group: blissa3,
+          phase: 3.8,
+          baseHeadY: blissa3.rotation.y,
+          baseScale: 100.0,
+        });
+      },
+      undefined,
+      (err) => {
+        trackLoadEnd();
+        console.warn('Blissa cat GLB load:', err);
+      },
+    );
+  };
 
   // Wooden Viewing Pier
   const woodMat = new THREE.MeshStandardMaterial({
@@ -2026,182 +2293,17 @@ export function createShowcaseRealms(
     archGroup.add(pillar);
   }
 
-  // 8 Beloved Cats of Cat Island (Featuring all available GLB models: British Blue, Realistic Cat, and Blissa Cat)
-  // Arranged to encircle the ground photo gallery on the grassy knoll
-  const animatedCats: Array<{
-    group: THREE.Group;
-    phase: number;
-    baseHeadY: number;
-    baseScale: number;
-  }> = [];
-
-  // 1. Load sitting_blue_cat.glb onto Cat Island (Front-left lawn & Back-left hill)
-  gltfLoader.load(
-    '/models/sitting-catbritish-shorthair-blue-cat/source/sitting_blue_cat.glb',
-    (gltf) => {
-      const blueCat = gltf.scene;
-      loadedGroups.push(blueCat);
-      blueCat.scale.setScalar(0.82);
-      // Cat 1: Front-left of the photo gallery lounging on the grass
-      const b1X = -1.85;
-      const b1Z = 0.55;
-      const b1Y = getCatIslandElevation(b1X, b1Z);
-      blueCat.position.set(b1X, b1Y, b1Z);
-      blueCat.rotation.y = 0.75;
-      islandGroup.add(blueCat);
-
-      animatedCats.push({
-        group: blueCat,
-        phase: 1.1,
-        baseHeadY: blueCat.rotation.y,
-        baseScale: 0.82,
-      });
-
-      // Cat 2: Behind the photos (peeking between photos on the left hill slope)
-      const blueCat2 = blueCat.clone();
-      loadedGroups.push(blueCat2);
-      blueCat2.scale.setScalar(0.78);
-      const b2X = -2.15;
-      const b2Z = -1.45;
-      const b2Y = getCatIslandElevation(b2X, b2Z);
-      blueCat2.position.set(b2X, b2Y, b2Z);
-      blueCat2.rotation.y = -0.45;
-      islandGroup.add(blueCat2);
-
-      animatedCats.push({
-        group: blueCat2,
-        phase: 2.8,
-        baseHeadY: blueCat2.rotation.y,
-        baseScale: 0.78,
-      });
-    },
-    undefined,
-    (err) => console.warn('British blue cat GLB load:', err),
-  );
-
-  // 2. Load cat.glb onto Cat Island (Front-center lawn, Far-left flank, Far-right flank)
-  gltfLoader.load(
-    '/models/cat.glb',
-    (gltf) => {
-      const modelCat = gltf.scene;
-      loadedGroups.push(modelCat);
-      modelCat.scale.setScalar(0.22);
-      // Cat 1: Front-center on the grass, sitting directly in front of the middle photo
-      const m1X = -0.45;
-      const m1Z = 1.65;
-      const m1Y = getCatIslandElevation(m1X, m1Z);
-      modelCat.position.set(m1X, m1Y, m1Z);
-      modelCat.rotation.y = 0.35;
-      islandGroup.add(modelCat);
-
-      animatedCats.push({
-        group: modelCat,
-        phase: 0.2,
-        baseHeadY: modelCat.rotation.y,
-        baseScale: 0.22,
-      });
-
-      // Cat 2: Left wing flanking photo 0
-      const modelCat2 = modelCat.clone();
-      loadedGroups.push(modelCat2);
-      modelCat2.scale.setScalar(0.20);
-      const m2X = -3.45;
-      const m2Z = -1.35;
-      const m2Y = getCatIslandElevation(m2X, m2Z);
-      modelCat2.position.set(m2X, m2Y, m2Z);
-      modelCat2.rotation.y = 1.2;
-      islandGroup.add(modelCat2);
-
-      animatedCats.push({
-        group: modelCat2,
-        phase: 1.9,
-        baseHeadY: modelCat2.rotation.y,
-        baseScale: 0.20,
-      });
-
-      // Cat 3: Right wing flanking photo 4
-      const modelCat3 = modelCat.clone();
-      loadedGroups.push(modelCat3);
-      modelCat3.scale.setScalar(0.21);
-      const m3X = 3.15;
-      const m3Z = 2.25;
-      const m3Y = getCatIslandElevation(m3X, m3Z);
-      modelCat3.position.set(m3X, m3Y, m3Z);
-      modelCat3.rotation.y = -1.3;
-      islandGroup.add(modelCat3);
-
-      animatedCats.push({
-        group: modelCat3,
-        phase: 3.4,
-        baseHeadY: modelCat3.rotation.y,
-        baseScale: 0.21,
-      });
-    },
-    undefined,
-    (err) => console.warn('Model cat GLB load:', err),
-  );
-
-  // 3. Load blissa_cat.glb onto Cat Island (Front-right lawn, Back crest center, Back right slope)
-  gltfLoader.load(
-    '/models/blissa_cat.glb',
-    (gltf) => {
-      const blissa = gltf.scene;
-      loadedGroups.push(blissa);
-      blissa.scale.setScalar(105.0);
-      // Cat 1: Front-right in front of photo 3
-      const bl1X = 0.95;
-      const bl1Z = 2.15;
-      const bl1Y = getCatIslandElevation(bl1X, bl1Z);
-      blissa.position.set(bl1X, bl1Y, bl1Z);
-      blissa.rotation.y = 0.1;
-      islandGroup.add(blissa);
-
-      animatedCats.push({
-        group: blissa,
-        phase: 0.7,
-        baseHeadY: blissa.rotation.y,
-        baseScale: 105.0,
-      });
-
-      // Cat 2: Hill crest behind the center photo looking proudly over the gallery
-      const blissa2 = blissa.clone();
-      loadedGroups.push(blissa2);
-      blissa2.scale.setScalar(110.0);
-      const bl2X = -0.15;
-      const bl2Z = -0.55;
-      const bl2Y = getCatIslandElevation(bl2X, bl2Z);
-      blissa2.position.set(bl2X, bl2Y, bl2Z);
-      blissa2.rotation.y = -0.15;
-      islandGroup.add(blissa2);
-
-      animatedCats.push({
-        group: blissa2,
-        phase: 2.1,
-        baseHeadY: blissa2.rotation.y,
-        baseScale: 110.0,
-      });
-
-      // Cat 3: Back-right slope behind photo 3 and 4
-      const blissa3 = blissa.clone();
-      loadedGroups.push(blissa3);
-      blissa3.scale.setScalar(100.0);
-      const bl3X = 1.65;
-      const bl3Z = 0.45;
-      const bl3Y = getCatIslandElevation(bl3X, bl3Z);
-      blissa3.position.set(bl3X, bl3Y, bl3Z);
-      blissa3.rotation.y = -0.85;
-      islandGroup.add(blissa3);
-
-      animatedCats.push({
-        group: blissa3,
-        phase: 3.8,
-        baseHeadY: blissa3.rotation.y,
-        baseScale: 100.0,
-      });
-    },
-    undefined,
-    (err) => console.warn('Blissa cat GLB load:', err),
-  );
+  const ensureRealmLoaded = (realm: ShowcaseRealm) => {
+    if (loadedRealms[realm]) return;
+    loadedRealms[realm] = true;
+    if (realm === 'sky') {
+      loadSkyRealmAssets();
+    } else if (realm === 'underwater') {
+      loadUnderwaterRealmAssets();
+    } else if (realm === 'cat-island') {
+      loadCatIslandRealmAssets();
+    }
+  };
 
   // Invisible Layer 1 hit proxy for Cat Island
   const islandHitGeo = new THREE.SphereGeometry(5.5, 14, 14);
@@ -2218,187 +2320,181 @@ export function createShowcaseRealms(
   return {
     root,
     hitProxies,
+    ensureRealmLoaded,
     update: (
       elapsed: number,
       delta: number,
       currentRealm?: ShowcaseRealm,
       cameraY?: number,
-      camFlightActive?: boolean,
+      _camFlightActive?: boolean,
       getFrameWorldPos?: (index: number, out: THREE.Vector3) => boolean,
       skyFlightTime?: number,
     ) => {
-      // Frustum/Realm Visibility Culling to guarantee Draw Calls < 100 per scene
       if (currentRealm) {
-        const isSubmerged = (cameraY !== undefined && cameraY < -2.2) || currentRealm === 'underwater';
-        const isSky = (cameraY !== undefined && cameraY > 5.5) || currentRealm === 'sky';
-        const isIsland = currentRealm === 'cat-island';
+        ensureRealmLoaded(currentRealm);
+      }
 
+      // Frustum/Realm Visibility Culling to guarantee Draw Calls < 100 per scene
+      const isSubmerged = (cameraY !== undefined && cameraY < -2.2) || currentRealm === 'underwater';
+      const isSky = (cameraY !== undefined && cameraY > 5.5) || currentRealm === 'sky';
+      const isIsland = currentRealm === 'cat-island';
+
+      if (currentRealm) {
         waterGroup.visible = isSubmerged;
         skyGroup.visible = isSky;
         islandGroup.visible = isIsland && !isSubmerged;
       }
 
-      // 1. Shaders update
-      cloudShaderMat.uniforms.uTime.value = elapsed;
-      tetherShaderMat.uniforms.uTime.value = elapsed;
-      meteorShowerMat.uniforms.uTime.value = elapsed;
-      blueCometMat.uniforms.uTime.value = elapsed;
-      snellMat.uniforms.uTime.value = elapsed;
-      seabedMat.uniforms.uTime.value = elapsed;
-      rayMat.uniforms.uTime.value = elapsed;
-      kelpShaderMat.uniforms.uTime.value = elapsed;
+      // 1. Sky Sanctuary updates (only run when visible!)
+      if (skyGroup.visible) {
+        cloudShaderMat.uniforms.uTime.value = elapsed;
+        tetherShaderMat.uniforms.uTime.value = elapsed;
+        meteorShowerMat.uniforms.uTime.value = elapsed;
+        blueCometMat.uniforms.uTime.value = elapsed;
 
-      // 1.1 Drift and shimmer celestial blue comets (Zero GC)
-      for (let i = 0; i < blueComets.length; i += 1) {
-        const c = blueComets[i];
-        const drift = Math.sin(elapsed * c.speed + c.phase);
-        c.mesh.position.x = c.baseX + drift * c.driftX;
-        c.mesh.position.y = c.baseY + drift * c.driftY;
-      }
-
-      // 2. Drift volumetric sunset cloud puffs
-      for (let i = 0; i < cloudCount; i += 1) {
-        const cp = cloudPuffs[i];
-        const driftX = cp.baseX + Math.sin(elapsed * cp.speed + cp.phase) * 0.65;
-        _dummy.position.set(driftX, cp.baseY, cp.baseZ);
-        _dummy.rotation.set(cp.rotX, cp.rotY, cp.rotZ);
-        _dummy.scale.set(cp.scaleX, cp.scaleY, 1.0);
-        _dummy.updateMatrix();
-        cloudMesh.setMatrixAt(i, _dummy.matrix);
-      }
-      cloudMesh.instanceMatrix.needsUpdate = true;
-
-      // 3. Animate 5 Phoenix Birds carrying 5 photo frames via sparkling tethers (Zero GC)
-      const isSky = currentRealm === 'sky';
-      for (let i = 0; i < phoenixCarriers.length; i += 1) {
-        const carrier = phoenixCarriers[i];
-        carrier.wrapper.visible = isSky;
-        carrier.tetherMesh.visible = isSky;
-        carrier.topClasp.visible = isSky;
-        carrier.botClasp.visible = isSky;
-        for (let g = 0; g < carrier.sparkleGems.length; g += 1) {
-          carrier.sparkleGems[g].visible = isSky;
+        for (let i = 0; i < blueComets.length; i += 1) {
+          const c = blueComets[i];
+          const drift = Math.sin(elapsed * c.speed + c.phase);
+          c.mesh.position.x = c.baseX + drift * c.driftX;
+          c.mesh.position.y = c.baseY + drift * c.driftY;
         }
 
-        if (!isSky) continue;
+        for (let i = 0; i < cloudCount; i += 1) {
+          const cp = cloudPuffs[i];
+          const driftX = cp.baseX + Math.sin(elapsed * cp.speed + cp.phase) * 0.65;
+          _dummy.position.set(driftX, cp.baseY, cp.baseZ);
+          _dummy.rotation.set(cp.rotX, cp.rotY, cp.rotZ);
+          _dummy.scale.set(cp.scaleX, cp.scaleY, 1.0);
+          _dummy.updateMatrix();
+          cloudMesh.setMatrixAt(i, _dummy.matrix);
+        }
+        cloudMesh.instanceMatrix.needsUpdate = true;
 
-        const flightTime = skyFlightTime !== undefined ? skyFlightTime : elapsed;
-        sampleSkyConvoy(i, flightTime, 5, _skyConvoySample);
+        const isSkyConvoy = currentRealm === 'sky';
+        for (let i = 0; i < phoenixCarriers.length; i += 1) {
+          const carrier = phoenixCarriers[i];
+          carrier.wrapper.visible = isSkyConvoy;
+          carrier.tetherMesh.visible = isSkyConvoy;
+          carrier.topClasp.visible = isSkyConvoy;
+          carrier.botClasp.visible = isSkyConvoy;
+          for (let g = 0; g < carrier.sparkleGems.length; g += 1) {
+            carrier.sparkleGems[g].visible = isSkyConvoy;
+          }
 
-        carrier.wrapper.position.copy(_skyConvoySample.phoenixPos);
-        carrier.wrapper.quaternion.copy(_skyConvoySample.phoenixQuat);
+          if (!isSkyConvoy) continue;
 
-        // Top anchor: Phoenix underside/talons
-        _pTop.set(
-          _skyConvoySample.phoenixPos.x,
-          _skyConvoySample.phoenixPos.y - 0.26,
-          _skyConvoySample.phoenixPos.z - 0.04,
-        );
+          const flightTime = skyFlightTime !== undefined ? skyFlightTime : elapsed;
+          sampleSkyConvoy(i, flightTime, 5, _skyConvoySample);
 
-        // Bottom anchor: Top hanger eyelet ring of photo frame
-        let frameLocalX = _skyConvoySample.framePos.x;
-        let frameLocalY = _skyConvoySample.framePos.y;
-        let frameLocalZ = _skyConvoySample.framePos.z;
+          carrier.wrapper.position.copy(_skyConvoySample.phoenixPos);
+          carrier.wrapper.quaternion.copy(_skyConvoySample.phoenixQuat);
 
-        if (getFrameWorldPos && getFrameWorldPos(i, _tempWorldPos)) {
-          _tempLocalPos.copy(_tempWorldPos);
-          skyGroup.worldToLocal(_tempLocalPos);
-          // Only adopt world position if in close proximity of phoenix (tracks hover/active lift without stretching)
-          if (Math.hypot(_tempLocalPos.x - _pTop.x, _tempLocalPos.z - _pTop.z) < 2.5) {
-            frameLocalX = _tempLocalPos.x;
-            frameLocalY = _tempLocalPos.y;
-            frameLocalZ = _tempLocalPos.z;
+          _pTop.set(
+            _skyConvoySample.phoenixPos.x,
+            _skyConvoySample.phoenixPos.y - 0.26,
+            _skyConvoySample.phoenixPos.z - 0.04,
+          );
+
+          let frameLocalX = _skyConvoySample.framePos.x;
+          let frameLocalY = _skyConvoySample.framePos.y;
+          let frameLocalZ = _skyConvoySample.framePos.z;
+
+          if (getFrameWorldPos && getFrameWorldPos(i, _tempWorldPos)) {
+            _tempLocalPos.copy(_tempWorldPos);
+            skyGroup.worldToLocal(_tempLocalPos);
+            if (Math.hypot(_tempLocalPos.x - _pTop.x, _tempLocalPos.z - _pTop.z) < 2.5) {
+              frameLocalX = _tempLocalPos.x;
+              frameLocalY = _tempLocalPos.y;
+              frameLocalZ = _tempLocalPos.z;
+            }
+          }
+
+          _pBot.set(frameLocalX, frameLocalY + 0.76, frameLocalZ);
+
+          _pMid.copy(_pTop).add(_pBot).multiplyScalar(0.5);
+          _pMid.x += Math.sin(flightTime * 2.1 + i * 1.4) * 0.02;
+          _pMid.y -= 0.035;
+          _pMid.z += Math.cos(flightTime * 1.9 + i * 1.4) * 0.02;
+
+          carrier.topClasp.position.copy(_pTop);
+          carrier.topClasp.quaternion.copy(_skyConvoySample.phoenixQuat);
+
+          carrier.botClasp.position.copy(_pBot);
+          carrier.botClasp.quaternion.copy(_skyConvoySample.frameQuat);
+
+          updateTetherGeometry(carrier.tetherGeo, _pBot, _pMid, _pTop, 0.016);
+
+          for (let g = 0; g < 3; g += 1) {
+            const u = (g + 1) * 0.25;
+            const u1 = 1 - u;
+            const bx = u1 * u1 * _pBot.x + 2 * u1 * u * _pMid.x + u * u * _pTop.x;
+            const by = u1 * u1 * _pBot.y + 2 * u1 * u * _pMid.y + u * u * _pTop.y;
+            const bz = u1 * u1 * _pBot.z + 2 * u1 * u * _pMid.z + u * u * _pTop.z;
+            carrier.sparkleGems[g].position.set(bx, by, bz);
+            carrier.sparkleGems[g].rotation.set(elapsed * 2.5 + g, elapsed * 1.8 + i, elapsed * 3.1);
           }
         }
 
-        _pBot.set(frameLocalX, frameLocalY + 0.76, frameLocalZ);
-
-        // Midpoint with subtle dynamic catenary & trailing wave
-        _pMid.copy(_pTop).add(_pBot).multiplyScalar(0.5);
-        _pMid.x += Math.sin(flightTime * 2.1 + i * 1.4) * 0.02;
-        _pMid.y -= 0.035;
-        _pMid.z += Math.cos(flightTime * 1.9 + i * 1.4) * 0.02;
-
-        // Update clasp rings
-        carrier.topClasp.position.copy(_pTop);
-        carrier.topClasp.quaternion.copy(_skyConvoySample.phoenixQuat);
-
-        carrier.botClasp.position.copy(_pBot);
-        carrier.botClasp.quaternion.copy(_skyConvoySample.frameQuat);
-
-        // Update dynamic tether tube geometry (Zero GC)
-        updateTetherGeometry(carrier.tetherGeo, _pBot, _pMid, _pTop, 0.016);
-
-        // Update 3 diamond crystal beads along the tether
-        for (let g = 0; g < 3; g += 1) {
-          const u = (g + 1) * 0.25;
-          const u1 = 1 - u;
-          const bx = u1 * u1 * _pBot.x + 2 * u1 * u * _pMid.x + u * u * _pTop.x;
-          const by = u1 * u1 * _pBot.y + 2 * u1 * u * _pMid.y + u * u * _pTop.y;
-          const bz = u1 * u1 * _pBot.z + 2 * u1 * u * _pMid.z + u * u * _pTop.z;
-          carrier.sparkleGems[g].position.set(bx, by, bz);
-          carrier.sparkleGems[g].rotation.set(elapsed * 2.5 + g, elapsed * 1.8 + i, elapsed * 3.1);
+        for (let i = 0; i < skyMixers.length; i += 1) {
+          skyMixers[i].update(delta);
         }
       }
 
-      // 5. Rise underwater bubbles smoothly toward ocean surface (-2.5)
-      for (let i = 0; i < bubbleCount; i += 1) {
-        const b = bubbles[i];
-        b.y += b.speed * delta;
-        if (b.y > -2.55) b.y = -12.2;
-        _dummy.position.set(
-          b.x + Math.sin(elapsed * 1.5 + b.phase) * 0.14,
-          b.y,
-          b.z + Math.cos(elapsed * 1.2 + b.phase) * 0.14,
-        );
-        _dummy.rotation.set(0, 0, 0);
-        _dummy.scale.setScalar(b.scale);
-        _dummy.updateMatrix();
-        bubbleMesh.setMatrixAt(i, _dummy.matrix);
-      }
-      bubbleMesh.instanceMatrix.needsUpdate = true;
+      // 2. Underwater Reef updates (only run when submerged!)
+      if (waterGroup.visible) {
+        snellMat.uniforms.uTime.value = elapsed;
+        seabedMat.uniforms.uTime.value = elapsed;
+        rayMat.uniforms.uTime.value = elapsed;
+        kelpShaderMat.uniforms.uTime.value = elapsed;
 
-      // 6. Sway Cat Island coconut palms in the ocean breeze (Zero GC)
-      for (let i = 0; i < swayingPalms.length; i += 1) {
-        const p = swayingPalms[i];
-        p.group.rotation.z = p.baseRotZ + Math.sin(elapsed * 1.1 + p.phase) * 0.022;
-        p.group.rotation.x = p.baseRotX + Math.cos(elapsed * 0.85 + p.phase) * 0.018;
-      }
+        for (let i = 0; i < bubbleCount; i += 1) {
+          const b = bubbles[i];
+          b.y += b.speed * delta;
+          if (b.y > -2.55) b.y = -12.2;
+          _dummy.position.set(
+            b.x + Math.sin(elapsed * 1.5 + b.phase) * 0.14,
+            b.y,
+            b.z + Math.cos(elapsed * 1.2 + b.phase) * 0.14,
+          );
+          _dummy.rotation.set(0, 0, 0);
+          _dummy.scale.setScalar(b.scale);
+          _dummy.updateMatrix();
+          bubbleMesh.setMatrixAt(i, _dummy.matrix);
+        }
+        bubbleMesh.instanceMatrix.needsUpdate = true;
 
-      // 7. Animate Cat Island cats (breathing relaxation scale, gentle head/body turns)
-      for (let i = 0; i < animatedCats.length; i += 1) {
-        const c = animatedCats[i];
-        // Subtle breathing expansion
-        const breathe = 1.0 + Math.sin(elapsed * 2.2 + c.phase) * 0.016;
-        c.group.scale.set(c.baseScale, c.baseScale * breathe, c.baseScale);
-        c.group.rotation.y = c.baseHeadY + Math.sin(elapsed * 0.45 + c.phase) * 0.04;
+        for (let i = 0; i < waterMixers.length; i += 1) {
+          waterMixers[i].update(delta);
+        }
       }
 
-      // 8. Update any skeletal animation mixers
-      for (let i = 0; i < mixers.length; i += 1) {
-        mixers[i].update(delta);
+      // 3. Cat Island updates (only run when Cat Island is visible!)
+      if (islandGroup.visible) {
+        for (let i = 0; i < swayingPalms.length; i += 1) {
+          const p = swayingPalms[i];
+          p.group.rotation.z = p.baseRotZ + Math.sin(elapsed * 1.1 + p.phase) * 0.022;
+          p.group.rotation.x = p.baseRotX + Math.cos(elapsed * 0.85 + p.phase) * 0.018;
+        }
+
+        for (let i = 0; i < animatedCats.length; i += 1) {
+          const c = animatedCats[i];
+          const breathe = 1.0 + Math.sin(elapsed * 2.2 + c.phase) * 0.016;
+          c.group.scale.set(c.baseScale, c.baseScale * breathe, c.baseScale);
+          c.group.rotation.y = c.baseHeadY + Math.sin(elapsed * 0.45 + c.phase) * 0.04;
+        }
       }
     },
     dispose: () => {
+      disposed = true;
       geometries.forEach((g) => g.dispose());
       materials.forEach((m) => m.dispose());
       textures.forEach((t) => t.dispose());
+      sharedTexPaths.forEach((p) => releaseSharedTexture(p));
 
-      loadedGroups.forEach((grp) => {
-        grp.traverse((child) => {
-          if ((child as THREE.Mesh).isMesh) {
-            const m = child as THREE.Mesh;
-            m.geometry?.dispose();
-            if (Array.isArray(m.material)) {
-              m.material.forEach((mat) => mat.dispose());
-            } else {
-              m.material?.dispose();
-            }
-          }
-        });
-      });
+      loadedGroups.forEach((grp) => disposeObjectTree(grp));
 
-      mixers.forEach((mx) => mx.stopAllAction());
+      skyMixers.forEach((mx) => mx.stopAllAction());
+      waterMixers.forEach((mx) => mx.stopAllAction());
     },
   };
 }

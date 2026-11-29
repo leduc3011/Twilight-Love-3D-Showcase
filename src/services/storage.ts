@@ -66,14 +66,16 @@ function mergeWithDefaults(raw: Partial<LoveShowcaseData> | null | undefined): L
         : defaultRealmMemories['cat-island'],
   };
 
+  const { milestones: _legacyMilestones, ...restRaw } = raw as Partial<LoveShowcaseData> & {
+    milestones?: unknown;
+  };
+  void _legacyMilestones;
+
   return {
     ...DEFAULT_SHOWCASE_DATA,
-    ...raw,
+    ...restRaw,
     memories: heartMemories,
     realmMemories: mergedRealmMemories,
-    milestones: Array.isArray(raw.milestones)
-      ? raw.milestones
-      : structuredClone(DEFAULT_SHOWCASE_DATA.milestones),
     music: {
       ...DEFAULT_SHOWCASE_DATA.music,
       ...(raw.music ?? {}),

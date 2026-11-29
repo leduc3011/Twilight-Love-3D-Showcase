@@ -1,5 +1,4 @@
 import {
-  CalendarHeart,
   Cat,
   ChevronDown,
   ChevronUp,
@@ -21,6 +20,7 @@ interface BottomControlDockProps {
   onToggleCollapse: () => void;
   activeRealm: ShowcaseRealm;
   onSelectRealm: (realm: ShowcaseRealm) => void;
+  onPreloadRealm?: (realm: ShowcaseRealm) => void;
   activePanel: ActivePanel;
   onTogglePanel: (panel: ActivePanel) => void;
   onTriggerHeartbeat: () => void;
@@ -48,6 +48,7 @@ export function BottomControlDock({
   onToggleCollapse,
   activeRealm,
   onSelectRealm,
+  onPreloadRealm,
   activePanel,
   onTogglePanel,
   onTriggerHeartbeat,
@@ -102,6 +103,8 @@ export function BottomControlDock({
                   key={id}
                   type="button"
                   onClick={() => onSelectRealm(id)}
+                  onMouseEnter={() => onPreloadRealm?.(id)}
+                  onFocus={() => onPreloadRealm?.(id)}
                   title={`${label} (Phím ${shortcut})`}
                   className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F472B6] ${
                     active
@@ -140,20 +143,6 @@ export function BottomControlDock({
           >
             <Mail className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Thiệp lời nhắn</span>
-          </button>
-
-          {/* Milestones Drawer Toggle */}
-          <button
-            type="button"
-            onClick={() => onTogglePanel('milestones')}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F472B6] ${
-              activePanel === 'milestones'
-                ? 'border-[#F472B6] bg-[#F472B6] text-[#170F24]'
-                : 'border-[#F8D6E0]/14 bg-[#221633] text-[#FAF3F5] hover:border-[#F472B6]/45'
-            }`}
-          >
-            <CalendarHeart className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Cột mốc</span>
           </button>
 
           <div className="h-5 w-px bg-[#F8D6E0]/15 shrink-0" aria-hidden="true" />

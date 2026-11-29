@@ -23,7 +23,7 @@
 
 @font-face {
   font-family: 'Richford';
-  src: url('/fonts/Richford-Regular.ttf') format('truetype');
+  src: url('./assets/fonts/Richford-Regular.ttf') format('truetype');
   font-weight: 400;
   font-style: normal;
   font-display: swap;
@@ -31,7 +31,7 @@
 
 @font-face {
   font-family: 'Revival 555';
-  src: url('/fonts/revival-555-italic.otf') format('opentype');
+  src: url('./assets/fonts/revival-555-italic.otf') format('opentype');
   font-weight: 400;
   font-style: italic;
   font-display: swap;
@@ -39,7 +39,7 @@
 
 @font-face {
   font-family: 'Revival 555';
-  src: url('/fonts/revival-555-italic.otf') format('opentype');
+  src: url('./assets/fonts/revival-555-italic.otf') format('opentype');
   font-weight: 400;
   font-style: normal;
   font-display: swap;

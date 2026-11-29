@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActivePanel,
   LoveShowcaseData,
@@ -20,9 +20,14 @@ import { TwilightHeartStage } from './scene/TwilightHeartStage';
 import { TopIdentityBar } from './components/TopIdentityBar';
 import { BottomControlDock } from './components/BottomControlDock';
 import { MemorySpotlightCard } from './components/MemorySpotlightCard';
-import { LoveLetterModal } from './components/LoveLetterModal';
-import { MilestonesDrawer } from './components/MilestonesDrawer';
-import { CustomizeDrawer, type EditorTab } from './components/CustomizeDrawer';
+import type { EditorTab } from './components/CustomizeDrawer';
+
+const LoveLetterModal = lazy(() =>
+  import('./components/LoveLetterModal').then((m) => ({ default: m.LoveLetterModal })),
+);
+const CustomizeDrawer = lazy(() =>
+  import('./components/CustomizeDrawer').then((m) => ({ default: m.CustomizeDrawer })),
+);
 
 export default function App() {
   const [data, setData] = useState<LoveShowcaseData>(() =>
@@ -39,6 +44,7 @@ export default function App() {
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [autoRotate, setAutoRotate] = useState(true);
   const [hasInteracted, setHasInteracted] = useState(false);
+  const [realmLoading, setRealmLoading] = useState(false);
 
   const stageRef = useRef<TwilightStageHandle | null>(null);
   const audioRef = useRef<LoveAudioEngine | null>(null);
@@ -95,6 +101,10 @@ export default function App() {
     setActiveRealm(realm);
     stageRef.current?.setRealm(realm);
     audioRef.current?.playFrameChime();
+  }, []);
+
+  const handlePreloadRealm = useCallback((realm: ShowcaseRealm) => {
+    stageRef.current?.preloadRealm(realm);
   }, []);
 
   // Keyboard shortcuts: 1-4 switch realms, H toggles Zen Mode, Escape closes modals/selection
@@ -270,7 +280,19 @@ export default function App() {
         onMemorySelect={handleMemorySelect}
         onRealmSelect={handleSelectRealm}
         onCanvasBlankClick={handleCanvasBlankClick}
+        onRealmLoadingChange={setRealmLoading}
       />
+
+      {/* Non-blocking subtle status pill while on-demand 3D realm models finish downloading */}
+      {realmLoading && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed bottom-24 left-1/2 z-30 -translate-x-1/2 rounded-full border border-[#F8D6E0]/20 bg-[#170F24]/90 px-4 py-1.5 text-xs font-medium text-[#FAF3F5] shadow-lg"
+        >
+          Đang tải mô hình không gian 3D...
+        </div>
+      )}
 
       {/* Quiet Top-Left Couple Identity & Tabular Days Counter */}
       <TopIdentityBar
@@ -296,6 +318,7 @@ export default function App() {
         onToggleCollapse={() => setDockCollapsed((prev) => !prev)}
         activeRealm={activeRealm}
         onSelectRealm={handleSelectRealm}
+        onPreloadRealm={handlePreloadRealm}
         activePanel={activePanel}
         onTogglePanel={handleTogglePanel}
         onTriggerHeartbeat={handleTriggerHeartbeat}
@@ -306,51 +329,42 @@ export default function App() {
         onToggleAutoRotate={() => setAutoRotate((prev) => !prev)}
       />
 
-      {/* Editorial Love Letter Modal */}
-      <LoveLetterModal
-        open={activePanel === 'letter'}
-        partnerA={data.partnerA}
-        partnerB={data.partnerB}
-        startDate={data.startDate}
-        letterHeader={data.letterHeader || 'My love'}
-        letterTitle={data.letterTitle}
-        letterBody={data.letterBody}
-        letterSignature={data.letterSignature}
-        letterFontSize={data.letterFontSize || 15}
-        onClose={() => setActivePanel('none')}
-      />
+      {/* Lazy-Loaded Overlay Panels */}
+      <Suspense fallback={null}>
+        {activePanel === 'letter' && (
+          <LoveLetterModal
+            open
+            partnerA={data.partnerA}
+            partnerB={data.partnerB}
+            startDate={data.startDate}
+            letterHeader={data.letterHeader || 'My love'}
+            letterTitle={data.letterTitle}
+            letterBody={data.letterBody}
+            letterSignature={data.letterSignature}
+            letterFontSize={data.letterFontSize || 15}
+            onClose={() => setActivePanel('none')}
+          />
+        )}
 
-      {/* Milestones & Days-Together Breakdown Drawer */}
-      <MilestonesDrawer
-        open={activePanel === 'milestones'}
-        partnerA={data.partnerA}
-        partnerB={data.partnerB}
-        startDate={data.startDate}
-        milestones={data.milestones}
-        onClose={() => setActivePanel('none')}
-        onOpenEditor={() => {
-          setEditorInitialTab('milestones');
-          setActivePanel('editor');
-        }}
-      />
-
-      {/* In-App Studio Customization Drawer (Names, Letter, Photos across all realms, Milestones, Custom Music) */}
-      <CustomizeDrawer
-        key={`${activePanel}-${editorInitialTab}-${activeRealm}`}
-        open={activePanel === 'editor'}
-        initialTab={editorInitialTab}
-        data={data}
-        activeRealm={activeRealm}
-        onSelectRealm={handleSelectRealm}
-        hasCustomAudio={hasCustomAudio}
-        musicPlaying={musicPlaying}
-        onClose={() => setActivePanel('none')}
-        onUpdateData={handleUpdateData}
-        onUploadCustomAudio={handleUploadCustomAudio}
-        onRemoveCustomAudio={handleRemoveCustomAudio}
-        onToggleMusic={handleToggleMusic}
-        onResetAll={handleResetAll}
-      />
+        {activePanel === 'editor' && (
+          <CustomizeDrawer
+            key={`${activePanel}-${editorInitialTab}-${activeRealm}`}
+            open
+            initialTab={editorInitialTab}
+            data={data}
+            activeRealm={activeRealm}
+            onSelectRealm={handleSelectRealm}
+            hasCustomAudio={hasCustomAudio}
+            musicPlaying={musicPlaying}
+            onClose={() => setActivePanel('none')}
+            onUpdateData={handleUpdateData}
+            onUploadCustomAudio={handleUploadCustomAudio}
+            onRemoveCustomAudio={handleRemoveCustomAudio}
+            onToggleMusic={handleToggleMusic}
+            onResetAll={handleResetAll}
+          />
+        )}
+      </Suspense>
     </main>
   );
 }

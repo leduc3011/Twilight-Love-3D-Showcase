@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ChevronLeft, ChevronRight, Heart, X } from 'lucide-react';
 import type { MemoryItem } from '../types/showcase';
 import { formatVietnameseDate } from '../data/defaults';
+import { resolveAssetUrl } from '../utils/assetUrl';
 
 interface MemorySpotlightCardProps {
   memories: MemoryItem[];
@@ -36,7 +37,7 @@ export function MemorySpotlightCard({
       <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#261638]">
         {!isBroken && memory.imageUrl ? (
           <img
-            src={memory.imageUrl}
+            src={resolveAssetUrl(memory.imageUrl)}
             alt={memory.title}
             referrerPolicy="no-referrer"
             onError={() => setFailedUrl(memory.imageUrl)}

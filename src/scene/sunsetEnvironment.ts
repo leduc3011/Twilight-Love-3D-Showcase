@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { acquireSharedTexture, releaseSharedTexture } from './assetCache';
 
 export interface SunsetEnvironmentRig {
   root: THREE.Group;
@@ -34,7 +35,7 @@ const mat2 ROT_M = mat2(0.80, -0.60, 0.60, 0.80);
 float fbm(vec2 p) {
   float v = 0.0;
   float a = 0.52;
-  for (int i = 0; i < 6; i++) {
+  for (int i = 0; i < 5; i++) {
     v += a * valueNoise(p);
     p = ROT_M * p * 2.03 + vec2(17.1, 31.7);
     a *= 0.49;
@@ -66,7 +67,7 @@ float cloudDensity(vec2 uv, float t) {
   return clamp(density, 0.0, 1.0);
 }
 
-vec3 evaluateSunsetSky(vec3 dir, vec3 sunDir, float t, bool includeIslands) {
+vec3 evaluateSunsetSky(vec3 dir, vec3 sunDir, float t, bool includeIslands, bool includeClouds) {
   float h = clamp(dir.y, -0.2, 1.0);
   float sunDot = max(dot(dir, sunDir), 0.0);
   vec2 horizDir = dir.xz;
@@ -103,7 +104,7 @@ vec3 evaluateSunsetSky(vec3 dir, vec3 sunDir, float t, bool includeIslands) {
   sky += vec3(0.38, 0.26, 0.18) * sunDisk * 0.12;
 
   // 2. Analytical multi-layered altocumulus clouds above the horizon
-  if (h > 0.004) {
+  if (includeClouds && h > 0.004) {
     // Perspective projection onto curved sky dome cloud ceiling
     vec2 cloudUv = dir.xz / (h + 0.19) * 1.15;
     float d = cloudDensity(cloudUv, t);
@@ -203,12 +204,12 @@ export function createSunsetEnvironment(): SunsetEnvironmentRig {
 
       void main() {
         vec3 dir = normalize(vWorldDir);
-        vec3 col = evaluateSunsetSky(dir, uSunDir, uTime, true);
+        vec3 col = evaluateSunsetSky(dir, uSunDir, uTime, true, true);
 
         // Below horizon smoothly reflects deep warm dusk sea color so no harsh seam ever shows
         if (dir.y < 0.0) {
           vec3 refDir = normalize(vec3(dir.x, abs(dir.y) * 0.45 + 0.02, dir.z));
-          vec3 seaBase = evaluateSunsetSky(refDir, uSunDir, uTime, false) * vec3(0.62, 0.52, 0.58);
+          vec3 seaBase = evaluateSunsetSky(refDir, uSunDir, uTime, false, false) * vec3(0.62, 0.52, 0.58);
           col = mix(col, seaBase, smoothstep(0.0, -0.06, dir.y));
         }
 
@@ -232,12 +233,15 @@ export function createSunsetEnvironment(): SunsetEnvironmentRig {
 
   // 1.1 High-altitude Celestial Meteor Shower & Blue Comets in upper sky dome
   // Models: meteor-shower-background (14914.jpg) & falling-comets-asteroids-meteors-with-blue-flame-trail-cosmos (4407.jpg)
-  const texLoader = new THREE.TextureLoader();
-  const globalMeteorTex = texLoader.load('/models/meteor-shower-background/14914.jpg');
-  globalMeteorTex.colorSpace = THREE.SRGBColorSpace;
+  const METEOR_TEX_PATH = '/models/meteor-shower-background/14914.jpg';
+  const COMET_TEX_PATH = '/models/falling-comets-asteroids-meteors-with-blue-flame-trail-cosmos/4407.jpg';
 
-  const globalCometTex = texLoader.load('/models/falling-comets-asteroids-meteors-with-blue-flame-trail-cosmos/4407.jpg');
-  globalCometTex.colorSpace = THREE.SRGBColorSpace;
+  const globalMeteorTex = acquireSharedTexture(METEOR_TEX_PATH, {
+    colorSpace: THREE.SRGBColorSpace,
+  });
+  const globalCometTex = acquireSharedTexture(COMET_TEX_PATH, {
+    colorSpace: THREE.SRGBColorSpace,
+  });
 
   const globalShowerMat = new THREE.ShaderMaterial({
     transparent: true,
@@ -343,7 +347,7 @@ export function createSunsetEnvironment(): SunsetEnvironmentRig {
   root.add(highCometMesh);
 
   // 2. Analytical Shimmering Sunset Ocean Surface (mirrors sky bands + golden sun path)
-  const oceanGeo = new THREE.PlaneGeometry(160, 160, 128, 128);
+  const oceanGeo = new THREE.PlaneGeometry(160, 160, 96, 96);
   oceanGeo.rotateX(-Math.PI / 2);
 
   const oceanMat = new THREE.ShaderMaterial({
@@ -466,7 +470,7 @@ export function createSunsetEnvironment(): SunsetEnvironmentRig {
           if (length(refractedDir) < 0.1) {
             refractedDir = normalize(vec3(viewVec.x * 0.75, abs(viewVec.y) + 1.2, viewVec.z * 0.75));
           }
-          vec3 rawSky = evaluateSunsetSky(refractedDir, uSunDir, uTime, false);
+          vec3 rawSky = evaluateSunsetSky(refractedDir, uSunDir, uTime, false, false);
           float skyLum = dot(rawSky, vec3(0.299, 0.587, 0.114));
           // Synchronize transmitted light with ocean environment (deep azure to luminous sunlit aquamarine/cyan)
           vec3 oceanSky = mix(
@@ -489,8 +493,8 @@ export function createSunsetEnvironment(): SunsetEnvironmentRig {
         vec3 R = reflect(-V, N);
         R.y = max(R.y, 0.012);
 
-        // Reflect the exact analytical sunset sky & clouds in the water
-        vec3 reflectedSky = evaluateSunsetSky(normalize(R), uSunDir, uTime, false);
+        // Reflect the exact analytical sunset sky & clouds in the water (skip expensive cloud FBM past 56m fadeout)
+        vec3 reflectedSky = evaluateSunsetSky(normalize(R), uSunDir, uTime, false, dist < 56.0);
 
         // Deep calm twilight ocean absorption color (rich lavender-tinted navy)
         vec3 deepWater = vec3(0.12, 0.08, 0.20);
@@ -518,10 +522,12 @@ export function createSunsetEnvironment(): SunsetEnvironmentRig {
         waterCol += vec3(0.95, 0.82, 0.76) * islandFoam;
 
         // Blend distant ocean edge seamlessly into the misty golden-rose horizon
-        vec3 horizonDir = normalize(vec3(viewVec.x, 0.018, viewVec.z));
-        vec3 horizonMist = evaluateSunsetSky(horizonDir, uSunDir, uTime, false);
         float distFade = smoothstep(28.0, 74.0, dist);
-        waterCol = mix(waterCol, horizonMist, distFade);
+        if (distFade > 0.001) {
+          vec3 horizonDir = normalize(vec3(viewVec.x, 0.018, viewVec.z));
+          vec3 horizonMist = evaluateSunsetSky(horizonDir, uSunDir, uTime, false, false);
+          waterCol = mix(waterCol, horizonMist, distFade);
+        }
 
         gl_FragColor = vec4(waterCol, 1.0);
       }
@@ -547,8 +553,8 @@ export function createSunsetEnvironment(): SunsetEnvironmentRig {
     dispose: () => {
       skyGeo.dispose();
       skyMat.dispose();
-      globalMeteorTex.dispose();
-      globalCometTex.dispose();
+      releaseSharedTexture(METEOR_TEX_PATH);
+      releaseSharedTexture(COMET_TEX_PATH);
       globalShowerMat.dispose();
       globalCometMat.dispose();
       celestialQuadGeo.dispose();
@@ -592,10 +598,10 @@ export function buildSunsetEnvTexture(
 
       void main() {
         vec3 d = normalize(vWorldDir);
-        vec3 col = evaluateSunsetSky(d, uSunDir, uTime, false);
+        vec3 col = evaluateSunsetSky(d, uSunDir, uTime, false, true);
         if (d.y < 0.0) {
           vec3 ref = normalize(vec3(d.x, abs(d.y) * 0.5 + 0.05, d.z));
-          col = evaluateSunsetSky(ref, uSunDir, uTime, false) * 0.45;
+          col = evaluateSunsetSky(ref, uSunDir, uTime, false, false) * 0.45;
         }
         // Gentle natural sun warmth in environment reflection (smooth, zero artificial bloom blowout)
         col += vec3(0.65, 0.45, 0.30) * pow(max(dot(d, uSunDir), 0.0), 32.0);

@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 
 export interface HeartSculptureRig {
   root: THREE.Group;
@@ -412,7 +411,8 @@ export function createHeartSculpture(
     attenuationDistance: 2.2,
     iridescence: 0.18,
     iridescenceIOR: 1.763,
-    iridescenceThicknessRange: [140, 360],
+    iridescenceThicknessMinimum: 140,
+    iridescenceThicknessMaximum: 360,
     envMapIntensity: 1.10,
     flatShading: true, // Guarantees razor-sharp geometric facet reflection & scintillation
     transparent: isSoftwareGl,
