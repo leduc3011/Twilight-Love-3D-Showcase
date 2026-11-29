@@ -1,4 +1,42 @@
-import type { LoveShowcaseData, MemoryItem, ShowcaseRealm } from '../types/showcase';
+import type {
+  BuiltinTrackId,
+  LoveShowcaseData,
+  MemoryItem,
+  MusicSource,
+  ShowcaseRealm,
+} from '../types/showcase';
+
+export interface BuiltinMusicTrack {
+  id: BuiltinTrackId;
+  title: string;
+  subtitle: string;
+  path: string;
+}
+
+export const BUILTIN_MUSIC_TRACKS: BuiltinMusicTrack[] = [
+  {
+    id: 'track-3phai6dung',
+    title: '3 Phải 6 Đúng',
+    subtitle: 'Nhạc nền có sẵn · MP3',
+    path: '/music/3Phai6Dung.mp3',
+  },
+  {
+    id: 'track-anhvanoday',
+    title: 'Anh Vẫn Ở Đây',
+    subtitle: 'Nhạc nền có sẵn · MP3',
+    path: '/music/AnhVanODay.mp3',
+  },
+  {
+    id: 'track-thegioicuaanh',
+    title: 'Thế Giới Của Anh',
+    subtitle: 'Nhạc nền có sẵn · M4A',
+    path: '/music/thegioicuaanh.m4a',
+  },
+];
+
+export function getBuiltinMusicTrack(source: MusicSource): BuiltinMusicTrack | undefined {
+  return BUILTIN_MUSIC_TRACKS.find((track) => track.id === source);
+}
 
 export const REALM_MEMORIES: Record<ShowcaseRealm, MemoryItem[]> = {
   heart: [
@@ -8,7 +46,7 @@ export const REALM_MEMORIES: Record<ShowcaseRealm, MemoryItem[]> = {
       date: '2024-10-12',
       message:
         'Bầu trời hôm ấy nhuộm sắc hồng tím thật khẽ. Chỉ cần nắm tay em đi dọc cây cầu gỗ nhỏ, mọi ồn ào ngoài kia bỗng hóa thành bình yên.',
-      imageUrl: '/src/assets/images/memory_first_sunset_1795260876519.jpg',
+      imageUrl: '/assets/memories/memory_first_sunset_1795260876519.jpg',
     },
     {
       id: 'mem-heart-2',
@@ -16,7 +54,7 @@ export const REALM_MEMORIES: Record<ShowcaseRealm, MemoryItem[]> = {
       date: '2024-12-24',
       message:
         'Giữa hàng ngàn ánh đèn thành phố lúc chạng vạng, điều sáng nhất trong mắt anh vẫn là nụ cười của em khi tựa vai nhau đón gió.',
-      imageUrl: '/src/assets/images/memory_lantern_evening_1795260854146.jpg',
+      imageUrl: '/assets/memories/memory_lantern_evening_1795260854146.jpg',
     },
     {
       id: 'mem-heart-3',
@@ -24,7 +62,7 @@ export const REALM_MEMORIES: Record<ShowcaseRealm, MemoryItem[]> = {
       date: '2025-02-14',
       message:
         'Ngoài khung kính là cơn mưa bụi chiều tím, còn bên trong là hai tách cà phê ấm và hơi ấm từ bàn tay em đan chặt vào tay anh.',
-      imageUrl: '/src/assets/images/memory_coffee_rain_1795260851662.jpg',
+      imageUrl: '/assets/memories/memory_coffee_rain_1795260851662.jpg',
     },
     {
       id: 'mem-heart-4',
@@ -32,7 +70,7 @@ export const REALM_MEMORIES: Record<ShowcaseRealm, MemoryItem[]> = {
       date: '2025-05-03',
       message:
         'Nắng cuối ngày rọi vàng lên mái tóc em bay trong gió. Anh ước thời gian có thể chậm lại thật lâu ngay trong vòng tay ấy.',
-      imageUrl: '/src/assets/images/memory_meadow_embrace_1795260846757.jpg',
+      imageUrl: '/assets/memories/memory_meadow_embrace_1795260846757.jpg',
     },
     {
       id: 'mem-heart-5',
@@ -40,7 +78,7 @@ export const REALM_MEMORIES: Record<ShowcaseRealm, MemoryItem[]> = {
       date: '2025-09-19',
       message:
         'Khi ánh hồng hoàng hôn vừa kịp nhường chỗ cho bầu trời sao, ta cùng ước thật nhiều chuyến đi nữa vẫn luôn có nhau đồng hành.',
-      imageUrl: '/src/assets/images/memory_stargazing_hill_1795260878550.jpg',
+      imageUrl: '/assets/memories/memory_stargazing_hill_1795260878550.jpg',
     },
   ],
   sky: [
@@ -173,22 +211,25 @@ export const REALM_MEMORIES: Record<ShowcaseRealm, MemoryItem[]> = {
 
 export const DEFAULT_SHOWCASE_DATA: LoveShowcaseData = {
   partnerA: 'Minh Đức',
-  partnerB: 'Thảo Vy',
+  partnerB: 'Người thương',
   headline: 'Hoàng Hôn Của Đôi Mình',
   startDate: '2024-09-19',
   letterHeader: 'My love',
-  letterTitle: 'Gửi người thương trong ánh chiều hồng tím,',
-  letterBody: `Nếu có thể giữ lại một khoảnh khắc đẹp nhất của cả bầu trời, anh sẽ chọn giây phút hoàng hôn buông xuống khi đôi mình nắm tay nhau đi qua những con phố nhỏ.
+  letterTitle: 'Vợ yêu của chồng,',
+  letterBody: `Chúc mừng sinh nhật người đã cùng chồng đi qua ba năm thật đẹp. Ba năm chẳng quá dài, nhưng đủ để tình yêu của mình lắng lại thành một thứ bình yên rất thật. Đã có lúc hai đứa từng cãi nhau to tưởng chừng chẳng ai chịu lùi bước, vậy mà càng đi xa hơn, những ồn ào ấy cứ thưa dần. Thay vào đó là sự thấu hiểu, là cách cả hai học nhường nhịn trước khi cơn giận kịp lên tiếng, vợ nhẹ nhàng hơn, ôm và thơm chồng làm chồng đỡ giận. Nhìn cách mình lớn lên bên nhau mỗi ngày, chồng thấy cảm giác về chung một nhà chưa bao giờ gần đến thế.
 
-Cảm ơn em vì đã bước vào thế giới của anh bằng nụ cười dịu dàng nhất, biến những ngày bình thường trở thành những kỷ niệm lấp lánh mà anh luôn muốn nâng niu. Mỗi khung ảnh đang xoay quanh trái tim này là một mảnh ghép nhỏ của chúng mình — những buổi chiều gió nhẹ, những tách cà phê ngày mưa, và cả những lúc chỉ cần lặng yên ngắm bầu trời chuyển sắc bên nhau.
+Chồng thương vợ nhiều lắm — từ nét xinh xắn, dễ thương, sự thông minh, cho đến cách vợ luôn quan tâm chồng bằng tất cả sự ấm áp. Chồng cũng luôn cảm nhận rõ vợ yêu chồng nhiều đến nhường nào, có khi chỉ gói gọn trong những khoảnh khắc bọn mình quấn quýt ở ghế đá dưới nhà, nấu ăn cùng nhau, hay cùng nhau đi khắp Hà Nội bằng chiếc xe máy dễ thương,... Chỉ vậy thôi mà bao mệt mỏi ngoài kia bỗng hóa nhẹ tênh.
 
-Mong rằng dù thêm bao nhiêu mùa hoàng hôn nữa đi qua, nhịp đập này vẫn luôn hướng về em, dịu dàng và trọn vẹn như ngày đầu tiên.`,
-  letterSignature: 'Mãi thương em, của riêng em.',
+Bước sang tuổi mới, chồng chúc vợ càng ngày càng xinh đẹp hơn, đáng yêu hơn, yêu chồng hơn. Dù chặng đường sắp tới còn rất khó khăn nào là việc học trên trường hay công việc về sau, vợ hãy cố lên. Bên cạnh vợ, lúc nào cũng có người chồng squishy.`,
+  letterSignature: 'Người chồng squishy của vợ.',
+  letterHeaderFontSize: 46,
+  letterMetaFontSize: 13,
+  letterTitleFontSize: 16,
   letterFontSize: 15,
   memories: REALM_MEMORIES.heart,
   realmMemories: structuredClone(REALM_MEMORIES),
   music: {
-    source: 'sunset-box',
+    source: 'track-3phai6dung',
     customTrackName: null,
     customTrackSize: null,
     volume: 0.65,

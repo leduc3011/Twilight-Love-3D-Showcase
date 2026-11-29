@@ -43,18 +43,18 @@ Không gian 3D tương tác lãng mạn dành cho các cặp đôi, kết hợp 
 
 - **Frontend Core**: React 19, TypeScript
 - **Đồ họa 3D**: Three.js (WebGL, OrbitControls, Shaders, PBR Materials)
-- **Styling**: Tailwind CSS v4, Lucide Icons, Motion
+- **Styling**: Tailwind CSS v4, Lucide Icons
 - **Build & Dev Tool**: Vite 8
-- **Lưu trữ dữ liệu**: IndexedDB (`idb` native wrapper)
-- **Âm thanh**: Web Audio API
+- **Lưu trữ dữ liệu**: IndexedDB (kèm fallback `localStorage`)
+- **Âm thanh**: Web Audio API & HTML5 Audio (`public/music/`)
 
 ---
 
 ## 🚀 Cài Đặt & Khởi Chạy
 
 ### Yêu Cầu Môi Trường
-- **Node.js**: Phiên bản 18 trở lên (Khuyến nghị Node.js 20 hoặc 24).
-- **Trình quản lý gói**: `npm` (hoặc `pnpm` / `bun`).
+- **Node.js**: Phiên bản 20 trở lên (khuyến nghị Node.js 22).
+- **Trình quản lý gói**: `npm`.
 
 ### Các Bước Thực Hiện
 1. Cài đặt các thư viện phụ thuộc:
@@ -102,21 +102,19 @@ Twilight-Love-3D-Showcase/
 │   ├── _redirects                   # SPA fallback routing
 │   ├── favicon.svg                  # Biểu tượng tab trình duyệt
 │   ├── assets/
-│   │   ├── love_letter_paper_clean.webp  # Nền thiệp hoa giấy kem
-│   │   └── memories/                     # Ảnh kỷ niệm các cõi (sky, sea, cat)
-│   └── models/                           # Mô hình 3D (.glb tối ưu Meshopt/WebP) & texture cho 4 cõi
+│   │   ├── love_letter_paper_landscape.webp  # Nền thiệp hoa giấy kem
+│   │   └── memories/                         # Ảnh kỷ niệm mặc định cho cả 4 cõi
+│   ├── models/                               # Mô hình 3D (.glb tối ưu Meshopt/WebP) & texture
+│   └── music/                                # Các bản nhạc nền có sẵn (.mp3, .m4a)
 │
 ├── src/                             # Toàn bộ mã nguồn ứng dụng
 │   ├── assets/
-│   │   ├── fonts/                   # Phông chữ cục bộ (Vite bundle & hash tự động)
-│   │   └── images/                  # Ảnh kỷ niệm mặc định của cõi Trái tim
+│   │   └── fonts/                   # Phông chữ cục bộ (Vite bundle & hash tự động)
 │   ├── components/                  # Các component giao diện React (lazy-loaded panels)
 │   │   ├── BottomControlDock.tsx    # Thanh công cụ điều hướng dưới đáy & preload bối cảnh
 │   │   ├── CustomizeDrawer.tsx      # Bảng Tùy chỉnh (Tên, Thư, Cỡ chữ, Ảnh, Nhạc)
 │   │   ├── LoveLetterModal.tsx      # Modal thiệp thư tình hoa vintage
-│   │   ├── MemorySpotlightCard.tsx  # Modal phóng to chi tiết ảnh kỷ niệm
-│   │   ├── MilestonesDrawer.tsx     # Bảng các cột mốc tình yêu
-│   │   └── TopIdentityBar.tsx       # Thanh nhận diện góc trên
+│   │   └── MemorySpotlightCard.tsx  # Modal phóng to chi tiết ảnh kỷ niệm
 │   ├── scene/                       # Hệ thống đồ họa Three.js
 │   │   ├── assetCache.ts            # Bộ nhớ đệm dùng chung cho texture bầu trời
 │   │   ├── TwilightHeartStage.tsx   # Canvas Three.js, adaptive DPR & pause khi ẩn tab

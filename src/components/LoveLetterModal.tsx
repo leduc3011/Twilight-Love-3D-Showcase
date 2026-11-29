@@ -10,6 +10,9 @@ interface LoveLetterModalProps {
   letterTitle: string;
   letterBody: string;
   letterSignature?: string;
+  letterHeaderFontSize?: number;
+  letterMetaFontSize?: number;
+  letterTitleFontSize?: number;
   letterFontSize?: number;
   onClose: () => void;
 }
@@ -22,6 +25,9 @@ export function LoveLetterModal({
   letterHeader = 'My love',
   letterTitle,
   letterBody,
+  letterHeaderFontSize = 46,
+  letterMetaFontSize = 13,
+  letterTitleFontSize = 16,
   letterFontSize = 15,
   onClose,
 }: LoveLetterModalProps) {
@@ -41,32 +47,38 @@ export function LoveLetterModal({
       aria-labelledby="love-letter-heading"
       onClick={onClose}
     >
-      {/* Stationery Love Letter Card */}
+      {/* Stationery Love Letter Card (Taller Landscape) */}
       <div
-        className="relative max-h-[90vh] w-full max-w-[520px] sm:max-w-[560px] rounded-2xl shadow-[0_28px_75px_rgba(15,4,25,0.75),0_10px_25px_rgba(15,4,25,0.45)] border border-[#FFD0E2]/50 overflow-hidden flex flex-col"
+        className="relative w-full rounded-2xl shadow-[0_28px_75px_rgba(15,4,25,0.75),0_10px_25px_rgba(15,4,25,0.45)] border border-[#FFD0E2]/50 overflow-hidden"
         style={{
-          aspectRatio: '1131 / 1600',
-          backgroundImage: `url(${resolveAssetUrl('/assets/love_letter_paper_clean.webp')})`,
+          aspectRatio: '1600 / 1320',
+          maxWidth: 'min(92vw, 960px, calc(88vh * 1600 / 1320))',
+          backgroundImage: `url(${resolveAssetUrl('/assets/love_letter_paper_landscape.webp')})`,
           backgroundSize: '100% 100%',
           backgroundRepeat: 'no-repeat',
           backgroundColor: '#FCF6F1',
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="paper-scroll h-full w-full overflow-y-auto flex flex-col px-[14.5%] sm:px-[15%] pt-[8%] pb-[9%]">
+        <div className="paper-scroll absolute inset-x-[8.5%] inset-y-[9.8%] overflow-y-auto flex flex-col px-[5%] sm:px-[5.5%] py-[1.5%]">
           {/* Header Typography in exact Richford Bold font matching user's reference */}
-          <header className="text-center select-none pt-1 sm:pt-2">
+          <header className="text-center select-none pt-0.5">
             <h2
               id="love-letter-heading"
-              className="font-richford text-4xl sm:text-5xl lg:text-[54px] font-normal text-[#221424] my-1 leading-tight select-none"
+              className="font-richford font-normal text-[#221424] leading-tight select-none"
+              style={{ fontSize: `${letterHeaderFontSize}px` }}
             >
               {letterHeader || 'My love'}
             </h2>
 
             {/* Couple metadata & title subtitle */}
-            <div className="font-revival mt-2 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-xs sm:text-[13px] text-[#634E5F]">
+            <div
+              className="font-revival mt-1.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-[#634E5F]"
+              style={{ fontSize: `${letterMetaFontSize}px` }}
+            >
               <span>
-                {partnerA} &amp; {partnerB}
+                {[partnerA, partnerB].map((name) => name.trim()).filter(Boolean).join(' & ') ||
+                  'Đôi mình'}
               </span>
               <span>·</span>
               <span>{totalDays.toLocaleString('vi-VN')} ngày</span>
@@ -79,7 +91,10 @@ export function LoveLetterModal({
             </div>
 
             {letterTitle && letterTitle.toLowerCase() !== 'love' && (
-              <p className="font-revival mt-2 text-base sm:text-lg text-[#3A2737]">
+              <p
+                className="font-revival mt-1.5 text-[#3A2737]"
+                style={{ fontSize: `${letterTitleFontSize}px` }}
+              >
                 {letterTitle.replace(/^["“'”]+|["“'”]+$/g, '')}
               </p>
             )}
@@ -87,10 +102,10 @@ export function LoveLetterModal({
 
           {/* Letter Body Paragraphs strictly inside cream area, no overflow onto pink border */}
           <div
-            className="font-revival my-4 sm:my-5 space-y-3.5 sm:space-y-4 text-[#2F2131] text-left pb-4"
+            className="font-revival my-2.5 sm:my-3 space-y-2.5 text-[#2F2131] text-left pb-1"
             style={{
               fontSize: `${letterFontSize}px`,
-              lineHeight: 1.85,
+              lineHeight: 1.65,
             }}
           >
             {paragraphs.length > 0 ? (

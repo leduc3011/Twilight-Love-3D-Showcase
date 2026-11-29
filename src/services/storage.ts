@@ -5,9 +5,11 @@ const DB_NAME = 'TwilightLoveShowcaseDB';
 const DB_VERSION = 1;
 const STORE_PROFILE = 'profile';
 const STORE_AUDIO = 'audio';
-const PROFILE_KEY = 'current';
+const PROFILE_KEY = 'current-v2';
+const LEGACY_PROFILE_KEY = 'current';
 const AUDIO_KEY = 'custom-bgm';
-const FALLBACK_LS_KEY = 'twilight_love_showcase_v1';
+const FALLBACK_LS_KEY = 'twilight_love_showcase_v2';
+const LEGACY_FALLBACK_LS_KEY = 'twilight_love_showcase_v1';
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -30,6 +32,14 @@ function openDatabase(): Promise<IDBDatabase> {
   });
 }
 
+function normalizeMemoryList(list: MemoryItem[]): MemoryItem[] {
+  return list.map((item) =>
+    item.imageUrl.startsWith('/src/assets/images/')
+      ? { ...item, imageUrl: item.imageUrl.replace('/src/assets/images/', '/assets/memories/') }
+      : item,
+  );
+}
+
 function mergeWithDefaults(raw: Partial<LoveShowcaseData> | null | undefined): LoveShowcaseData {
   if (!raw || typeof raw !== 'object') {
     return structuredClone(DEFAULT_SHOWCASE_DATA);
@@ -43,26 +53,27 @@ function mergeWithDefaults(raw: Partial<LoveShowcaseData> | null | undefined): L
   });
   const rawRealmMemories = raw.realmMemories as Record<string, MemoryItem[]> | undefined;
 
-  const heartMemories =
+  const heartMemories = normalizeMemoryList(
     Array.isArray(rawRealmMemories?.heart) && rawRealmMemories.heart.length > 0
       ? rawRealmMemories.heart
       : Array.isArray(raw.memories) && raw.memories.length > 0
         ? raw.memories
-        : defaultRealmMemories.heart;
+        : defaultRealmMemories.heart,
+  );
 
   const mergedRealmMemories = {
     heart: heartMemories,
     sky:
       Array.isArray(rawRealmMemories?.sky) && rawRealmMemories.sky.length > 0
-        ? rawRealmMemories.sky
+        ? normalizeMemoryList(rawRealmMemories.sky)
         : defaultRealmMemories.sky,
     underwater:
       Array.isArray(rawRealmMemories?.underwater) && rawRealmMemories.underwater.length > 0
-        ? rawRealmMemories.underwater
+        ? normalizeMemoryList(rawRealmMemories.underwater)
         : defaultRealmMemories.underwater,
     'cat-island':
       Array.isArray(rawRealmMemories?.['cat-island']) && rawRealmMemories['cat-island'].length > 0
-        ? rawRealmMemories['cat-island']
+        ? normalizeMemoryList(rawRealmMemories['cat-island'])
         : defaultRealmMemories['cat-island'],
   };
 
@@ -197,7 +208,9 @@ export async function clearAllShowcaseStorage(): Promise<void> {
     const db = await openDatabase();
     await new Promise<void>((resolve) => {
       const tx = db.transaction([STORE_PROFILE, STORE_AUDIO], 'readwrite');
-      tx.objectStore(STORE_PROFILE).delete(PROFILE_KEY);
+      const profileStore = tx.objectStore(STORE_PROFILE);
+      profileStore.delete(PROFILE_KEY);
+      profileStore.delete(LEGACY_PROFILE_KEY);
       tx.objectStore(STORE_AUDIO).delete(AUDIO_KEY);
       tx.oncomplete = () => {
         db.close();
@@ -213,6 +226,7 @@ export async function clearAllShowcaseStorage(): Promise<void> {
   }
   try {
     localStorage.removeItem(FALLBACK_LS_KEY);
+    localStorage.removeItem(LEGACY_FALLBACK_LS_KEY);
   } catch {
     // ignore
   }

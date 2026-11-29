@@ -245,9 +245,6 @@ export const TwilightHeartStage = forwardRef<TwilightStageHandle, TwilightHeartS
       );
       scene.add(sunsetRimLight);
 
-      // Zero artificial studio softboxes to completely eliminate blinding white reflection flares on the heart
-      const rectLights: THREE.RectAreaLight[] = [];
-
       const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
 
       const heartRig = createHeartSculpture(isSoftwareGl, maxAnisotropy);
@@ -735,7 +732,6 @@ export const TwilightHeartStage = forwardRef<TwilightStageHandle, TwilightHeartS
         photoOrbit.dispose();
         particles.dispose();
         meteorText.dispose();
-        rectLights.forEach((l) => scene.remove(l));
         envRT.dispose();
         bloomPass?.dispose();
         vignettePass?.dispose();

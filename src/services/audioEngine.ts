@@ -1,4 +1,6 @@
 import type { MusicConfig } from '../types/showcase';
+import { getBuiltinMusicTrack } from '../data/defaults';
+import { resolveAssetUrl } from '../utils/assetUrl';
 
 // Romantic chord progressions in Hz for built-in gentle fallback presets
 const SUNSET_BOX_PATTERN = [
@@ -28,11 +30,12 @@ export class LoveAudioEngine {
   private masterGain: GainNode | null = null;
   private audioEl: HTMLAudioElement | null = null;
   private customObjectUrl: string | null = null;
+  private activeTrackUrl: string | null = null;
   private stepTimer: number | null = null;
   private stepIndex = 0;
   private isPlaying = false;
   private config: MusicConfig = {
-    source: 'sunset-box',
+    source: 'track-3phai6dung',
     customTrackName: null,
     customTrackSize: null,
     volume: 0.65,
@@ -40,9 +43,46 @@ export class LoveAudioEngine {
     heartChimeEnabled: true,
   };
   private onEndedCallback: (() => void) | null = null;
+  private onTrackCompleteCallback: (() => void) | null = null;
 
   public setOnEnded(cb: () => void): void {
     this.onEndedCallback = cb;
+  }
+
+  public setOnTrackComplete(cb: () => void): void {
+    this.onTrackCompleteCallback = cb;
+  }
+
+  private ensureAudioElement(): HTMLAudioElement {
+    if (!this.audioEl) {
+      this.audioEl = new Audio();
+      this.audioEl.preload = 'auto';
+      this.audioEl.addEventListener('ended', () => {
+        if (getBuiltinMusicTrack(this.config.source)) {
+          if (this.config.loop) {
+            if (this.onTrackCompleteCallback) {
+              this.onTrackCompleteCallback();
+            } else if (this.audioEl) {
+              this.audioEl.currentTime = 0;
+              void this.audioEl.play().catch(() => {
+                this.isPlaying = false;
+                this.onEndedCallback?.();
+              });
+            }
+          } else {
+            this.isPlaying = false;
+            this.onEndedCallback?.();
+          }
+          return;
+        }
+
+        if (!this.config.loop) {
+          this.isPlaying = false;
+          this.onEndedCallback?.();
+        }
+      });
+    }
+    return this.audioEl;
   }
 
   private ensureContext(): AudioContext | null {
@@ -64,9 +104,10 @@ export class LoveAudioEngine {
   }
 
   public setCustomAudioBlob(blob: Blob | null): void {
-    if (this.audioEl) {
+    if (this.audioEl && this.activeTrackUrl === this.customObjectUrl) {
       this.audioEl.pause();
       this.audioEl.src = '';
+      this.activeTrackUrl = null;
     }
     if (this.customObjectUrl) {
       URL.revokeObjectURL(this.customObjectUrl);
@@ -75,30 +116,24 @@ export class LoveAudioEngine {
 
     if (blob) {
       this.customObjectUrl = URL.createObjectURL(blob);
-      if (!this.audioEl) {
-        this.audioEl = new Audio();
-        this.audioEl.preload = 'auto';
-        this.audioEl.addEventListener('ended', () => {
-          if (!this.config.loop) {
-            this.isPlaying = false;
-            this.onEndedCallback?.();
-          }
-        });
-      }
-      this.audioEl.src = this.customObjectUrl;
-      this.audioEl.loop = this.config.loop;
-      this.audioEl.volume = this.config.volume;
+      const audio = this.ensureAudioElement();
+      if (this.config.source === 'custom') {
+        audio.src = this.customObjectUrl;
+        this.activeTrackUrl = this.customObjectUrl;
+        audio.loop = this.config.loop;
+        audio.volume = this.config.volume;
 
-      if (this.isPlaying && this.config.source === 'custom') {
-        void this.audioEl.play().catch(() => {
-          // autoplay blocked until next click
-        });
+        if (this.isPlaying) {
+          void audio.play().catch(() => {
+            // autoplay blocked until next click
+          });
+        }
       }
     }
   }
 
   public hasCustomAudio(): boolean {
-    return Boolean(this.customObjectUrl && this.audioEl);
+    return Boolean(this.customObjectUrl);
   }
 
   public updateConfig(next: MusicConfig): void {
@@ -107,7 +142,7 @@ export class LoveAudioEngine {
 
     if (this.audioEl) {
       this.audioEl.volume = Math.max(0, Math.min(1, next.volume));
-      this.audioEl.loop = next.loop;
+      this.audioEl.loop = next.source === 'custom' ? next.loop : false;
     }
 
     if (this.masterGain && this.ctx) {
@@ -128,11 +163,37 @@ export class LoveAudioEngine {
     this.isPlaying = true;
     this.stopPlaybackOnly();
 
-    if (this.config.source === 'custom' && this.audioEl && this.customObjectUrl) {
-      this.audioEl.loop = this.config.loop;
-      this.audioEl.volume = Math.max(0, Math.min(1, this.config.volume));
+    const builtinTrack = getBuiltinMusicTrack(this.config.source);
+    if (builtinTrack) {
+      const targetUrl = resolveAssetUrl(builtinTrack.path);
+      const audio = this.ensureAudioElement();
+      if (this.activeTrackUrl !== targetUrl) {
+        audio.src = targetUrl;
+        audio.currentTime = 0;
+        this.activeTrackUrl = targetUrl;
+      }
+      audio.loop = false;
+      audio.volume = Math.max(0, Math.min(1, this.config.volume));
       try {
-        await this.audioEl.play();
+        await audio.play();
+        return true;
+      } catch {
+        this.isPlaying = false;
+        return false;
+      }
+    }
+
+    if (this.config.source === 'custom' && this.customObjectUrl) {
+      const audio = this.ensureAudioElement();
+      if (this.activeTrackUrl !== this.customObjectUrl) {
+        audio.src = this.customObjectUrl;
+        audio.currentTime = 0;
+        this.activeTrackUrl = this.customObjectUrl;
+      }
+      audio.loop = this.config.loop;
+      audio.volume = Math.max(0, Math.min(1, this.config.volume));
+      try {
+        await audio.play();
         return true;
       } catch {
         this.isPlaying = false;
@@ -266,6 +327,7 @@ export class LoveAudioEngine {
       URL.revokeObjectURL(this.customObjectUrl);
       this.customObjectUrl = null;
     }
+    this.activeTrackUrl = null;
     if (this.audioEl) {
       this.audioEl.src = '';
       this.audioEl = null;

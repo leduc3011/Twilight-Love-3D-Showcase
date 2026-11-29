@@ -1,6 +1,5 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import fs from 'fs';
 import path from 'path';
 import { defineConfig } from 'vite';
 
@@ -9,27 +8,7 @@ export default defineConfig(() => {
 
   return {
     base,
-    plugins: [
-      react(),
-      tailwindcss(),
-      // Copies src/assets/images into dist/src/assets/images so memory image URLs
-      // resolve cleanly in production builds without duplicating Vite-bundled fonts.
-      {
-        name: 'copy-unbundled-src-images',
-        apply: 'build',
-        closeBundle(error?: Error): void {
-          if (error) {
-            return;
-          }
-          const distDir = path.resolve(import.meta.dirname, 'dist');
-          const srcImages = path.resolve(import.meta.dirname, 'src/assets/images');
-          const distImages = path.resolve(distDir, 'src/assets/images');
-          if (fs.existsSync(distDir) && fs.existsSync(srcImages)) {
-            fs.cpSync(srcImages, distImages, { recursive: true, force: true });
-          }
-        },
-      },
-    ],
+    plugins: [react(), tailwindcss()],
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),

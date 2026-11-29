@@ -54,15 +54,6 @@
   font-family: var(--font-serif);
 }
 
-.font-script {
-  font-family: "Great Vibes", "Dancing Script", "Cormorant Garamond", cursive, serif;
-}
-
-.font-handwriting {
-  font-family: "Allura", "Alex Brush", "Sacramento", "Great Vibes", cursive, sans-serif;
-  letter-spacing: 0.02em;
-}
-
 .font-richford {
   font-family: 'Richford', cursive, sans-serif;
   -webkit-text-stroke: 0.45px currentColor;

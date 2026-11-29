@@ -5,7 +5,12 @@ import type {
   ShowcaseRealm,
   TwilightStageHandle,
 } from './types/showcase';
-import { DEFAULT_SHOWCASE_DATA, REALM_MEMORIES } from './data/defaults';
+import {
+  BUILTIN_MUSIC_TRACKS,
+  DEFAULT_SHOWCASE_DATA,
+  getBuiltinMusicTrack,
+  REALM_MEMORIES,
+} from './data/defaults';
 import {
   clearAllShowcaseStorage,
   clearCustomAudioBlob,
@@ -17,7 +22,6 @@ import {
 import { LoveAudioEngine } from './services/audioEngine';
 import { REALM_ANCHORS } from './scene/realms';
 import { TwilightHeartStage } from './scene/TwilightHeartStage';
-import { TopIdentityBar } from './components/TopIdentityBar';
 import { BottomControlDock } from './components/BottomControlDock';
 import { MemorySpotlightCard } from './components/MemorySpotlightCard';
 import type { EditorTab } from './components/CustomizeDrawer';
@@ -43,16 +47,20 @@ export default function App() {
   const [editorInitialTab, setEditorInitialTab] = useState<EditorTab>('profile');
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [autoRotate, setAutoRotate] = useState(true);
-  const [hasInteracted, setHasInteracted] = useState(false);
   const [realmLoading, setRealmLoading] = useState(false);
 
   const stageRef = useRef<TwilightStageHandle | null>(null);
   const audioRef = useRef<LoveAudioEngine | null>(null);
+  const autoStartAttemptedRef = useRef(false);
+  const musicPlayingRef = useRef(false);
+  musicPlayingRef.current = musicPlaying;
+  const onTrackCompleteRef = useRef<() => void>(() => {});
 
   // Initialize audio engine & hydrate persisted profile + custom audio blob from IndexedDB
   useEffect(() => {
     const engine = new LoveAudioEngine();
     engine.setOnEnded(() => setMusicPlaying(false));
+    engine.setOnTrackComplete(() => onTrackCompleteRef.current());
     audioRef.current = engine;
 
     let cancelled = false;
@@ -67,7 +75,7 @@ export default function App() {
         engine.setCustomAudioBlob(customBlob);
         setHasCustomAudio(true);
       } else if (loadedData.music.source === 'custom') {
-        loadedData.music.source = 'sunset-box';
+        loadedData.music.source = DEFAULT_SHOWCASE_DATA.music.source;
         loadedData.music.customTrackName = null;
         loadedData.music.customTrackSize = null;
       }
@@ -84,6 +92,31 @@ export default function App() {
     };
   }, []);
 
+  // Auto-start background music on the visitor's first page interaction (browsers block unmuted autoplay before gesture)
+  useEffect(() => {
+    if (!hydrated) return;
+
+    const handleFirstGesture = (e: Event) => {
+      if (autoStartAttemptedRef.current || musicPlayingRef.current) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('[data-music-control]')) return;
+
+      autoStartAttemptedRef.current = true;
+      const engine = audioRef.current;
+      if (!engine) return;
+      void engine.start().then((started) => {
+        if (started) setMusicPlaying(true);
+      });
+    };
+
+    window.addEventListener('click', handleFirstGesture, true);
+    window.addEventListener('keydown', handleFirstGesture, true);
+    return () => {
+      window.removeEventListener('click', handleFirstGesture, true);
+      window.removeEventListener('keydown', handleFirstGesture, true);
+    };
+  }, [hydrated]);
+
   // Persist profile updates automatically after hydration
   useEffect(() => {
     if (!hydrated) return;
@@ -95,7 +128,6 @@ export default function App() {
   }, [data, hydrated]);
 
   const handleSelectRealm = useCallback((realm: ShowcaseRealm) => {
-    setHasInteracted(true);
     setActivePanel('none');
     setSelectedMemoryId(null);
     setActiveRealm(realm);
@@ -149,12 +181,10 @@ export default function App() {
   );
 
   const handleHeartClick = useCallback(() => {
-    setHasInteracted(true);
     audioRef.current?.playHeartChime();
   }, []);
 
   const handleTriggerHeartbeat = useCallback(() => {
-    setHasInteracted(true);
     if (activeRealm !== 'heart') {
       setSelectedMemoryId(null);
       setActiveRealm('heart');
@@ -165,7 +195,6 @@ export default function App() {
   }, [activeRealm]);
 
   const handleMemorySelect = useCallback((memoryId: string) => {
-    setHasInteracted(true);
     setActivePanel('none');
     setSelectedMemoryId(memoryId);
     audioRef.current?.playFrameChime();
@@ -184,7 +213,6 @@ export default function App() {
   }, [selectedMemoryId]);
 
   const handleTogglePanel = useCallback((panel: ActivePanel) => {
-    setHasInteracted(true);
     setSelectedMemoryId(null);
     if (panel === 'editor') {
       setEditorInitialTab('profile');
@@ -193,7 +221,7 @@ export default function App() {
   }, []);
 
   const handleToggleMusic = useCallback(async () => {
-    setHasInteracted(true);
+    autoStartAttemptedRef.current = true;
     const engine = audioRef.current;
     if (!engine) return;
 
@@ -205,6 +233,30 @@ export default function App() {
       setMusicPlaying(started);
     }
   }, [musicPlaying]);
+
+  const handleNextTrack = useCallback(async () => {
+    autoStartAttemptedRef.current = true;
+    const currentIdx = BUILTIN_MUSIC_TRACKS.findIndex((t) => t.id === data.music.source);
+    const nextTrack = BUILTIN_MUSIC_TRACKS[(currentIdx + 1) % BUILTIN_MUSIC_TRACKS.length];
+    const nextMusic = { ...data.music, source: nextTrack.id };
+
+    setData((prev) => ({
+      ...prev,
+      music: { ...prev.music, source: nextTrack.id },
+    }));
+
+    const engine = audioRef.current;
+    if (!engine) return;
+    engine.updateConfig(nextMusic);
+    if (!musicPlayingRef.current) {
+      const started = await engine.start();
+      setMusicPlaying(started);
+    }
+  }, [data.music]);
+
+  onTrackCompleteRef.current = () => {
+    void handleNextTrack();
+  };
 
   const handleUploadCustomAudio = useCallback(async (file: File) => {
     await saveCustomAudioBlob(file);
@@ -232,7 +284,10 @@ export default function App() {
       ...prev,
       music: {
         ...prev.music,
-        source: prev.music.source === 'custom' ? 'sunset-box' : prev.music.source,
+        source:
+          prev.music.source === 'custom'
+            ? DEFAULT_SHOWCASE_DATA.music.source
+            : prev.music.source,
         customTrackName: null,
         customTrackSize: null,
       },
@@ -258,6 +313,10 @@ export default function App() {
   }, [activeRealm, data.realmMemories, data.memories]);
 
   const musicLabel = useMemo(() => {
+    const builtinTrack = getBuiltinMusicTrack(data.music.source);
+    if (builtinTrack) {
+      return builtinTrack.title;
+    }
     if (data.music.source === 'custom' && data.music.customTrackName) {
       return data.music.customTrackName.replace(/\.[^/.]+$/, '');
     }
@@ -294,16 +353,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Quiet Top-Left Couple Identity & Tabular Days Counter */}
-      <TopIdentityBar
-        partnerA={data.partnerA}
-        partnerB={data.partnerB}
-        headline={data.headline}
-        startDate={data.startDate}
-        activeRealmLabel={REALM_ANCHORS[activeRealm].label}
-        showHint={!hasInteracted && activePanel === 'none' && !selectedMemoryId}
-      />
-
       {/* Selected 3D Photo Memory Spotlight */}
       <MemorySpotlightCard
         memories={currentMemories}
@@ -325,6 +374,7 @@ export default function App() {
         musicPlaying={musicPlaying}
         musicLabel={musicLabel}
         onToggleMusic={handleToggleMusic}
+        onNextTrack={handleNextTrack}
         autoRotate={autoRotate}
         onToggleAutoRotate={() => setAutoRotate((prev) => !prev)}
       />
@@ -341,6 +391,9 @@ export default function App() {
             letterTitle={data.letterTitle}
             letterBody={data.letterBody}
             letterSignature={data.letterSignature}
+            letterHeaderFontSize={data.letterHeaderFontSize || 46}
+            letterMetaFontSize={data.letterMetaFontSize || 13}
+            letterTitleFontSize={data.letterTitleFontSize || 16}
             letterFontSize={data.letterFontSize || 15}
             onClose={() => setActivePanel('none')}
           />

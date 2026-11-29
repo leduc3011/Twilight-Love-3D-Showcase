@@ -7,6 +7,7 @@ import {
   Mail,
   Pause,
   Play,
+  SkipForward,
   SlidersHorizontal,
   Volume2,
   VolumeX,
@@ -27,6 +28,7 @@ interface BottomControlDockProps {
   musicPlaying: boolean;
   musicLabel: string;
   onToggleMusic: () => void;
+  onNextTrack: () => void;
   autoRotate: boolean;
   onToggleAutoRotate: () => void;
 }
@@ -55,6 +57,7 @@ export function BottomControlDock({
   musicPlaying,
   musicLabel,
   onToggleMusic,
+  onNextTrack,
   autoRotate,
   onToggleAutoRotate,
 }: BottomControlDockProps) {
@@ -147,26 +150,38 @@ export function BottomControlDock({
 
           <div className="h-5 w-px bg-[#F8D6E0]/15 shrink-0" aria-hidden="true" />
 
-          {/* Music Play / Pause Toggle */}
-          <button
-            type="button"
-            onClick={onToggleMusic}
-            title={musicLabel}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F472B6] ${
-              musicPlaying
-                ? 'border-[#F6A68E]/60 bg-[#F6A68E]/20 text-[#FAF3F5]'
-                : 'border-[#F8D6E0]/14 bg-[#221633] text-[#D6BFC8] hover:border-[#F472B6]/45 hover:text-[#FAF3F5]'
-            }`}
-          >
-            {musicPlaying ? (
-              <Volume2 className="h-3.5 w-3.5 text-[#F6A68E]" aria-hidden="true" />
-            ) : (
-              <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            <span className="max-w-[116px] truncate">
-              {musicPlaying ? musicLabel : 'Bật nhạc'}
-            </span>
-          </button>
+          {/* Music Play / Pause & Next Track Controls */}
+          <div className="flex items-center gap-1 shrink-0" data-music-control="true">
+            <button
+              type="button"
+              onClick={onToggleMusic}
+              title={musicLabel}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F472B6] ${
+                musicPlaying
+                  ? 'border-[#F6A68E]/60 bg-[#F6A68E]/20 text-[#FAF3F5]'
+                  : 'border-[#F8D6E0]/14 bg-[#221633] text-[#D6BFC8] hover:border-[#F472B6]/45 hover:text-[#FAF3F5]'
+              }`}
+            >
+              {musicPlaying ? (
+                <Volume2 className="h-3.5 w-3.5 text-[#F6A68E]" aria-hidden="true" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span className="max-w-[128px] truncate">
+                {musicPlaying ? musicLabel : 'Bật nhạc'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onNextTrack}
+              title="Đổi bài nhạc tiếp theo"
+              aria-label="Đổi bài nhạc tiếp theo"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-[#F8D6E0]/14 bg-[#221633] text-[#D6BFC8] transition-colors duration-150 hover:border-[#F472B6]/45 hover:text-[#FAF3F5] shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F472B6]"
+            >
+              <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
 
           {/* Auto-Orbit Toggle */}
           <button

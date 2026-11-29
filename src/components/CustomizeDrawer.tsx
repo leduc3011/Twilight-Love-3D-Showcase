@@ -16,7 +16,7 @@ import type {
   ShowcaseRealm,
 } from '../types/showcase';
 import { compressImageFile } from '../services/storage';
-import { formatFileSize, REALM_MEMORIES } from '../data/defaults';
+import { BUILTIN_MUSIC_TRACKS, formatFileSize, REALM_MEMORIES } from '../data/defaults';
 import { resolveAssetUrl } from '../utils/assetUrl';
 
 export type EditorTab = 'profile' | 'photos' | 'music';
@@ -81,6 +81,79 @@ export const REALM_EDITOR_OPTIONS: Array<{
 ];
 
 const MAX_MEMORIES = 8;
+
+type LetterFontSizeField =
+  | 'letterHeaderFontSize'
+  | 'letterMetaFontSize'
+  | 'letterTitleFontSize'
+  | 'letterFontSize';
+
+const LETTER_FONT_SIZE_CONTROLS: Array<{
+  field: LetterFontSizeField;
+  label: string;
+  hint: string;
+  defaultSize: number;
+  min: number;
+  max: number;
+  presets: Array<{ label: string; size: number }>;
+}> = [
+  {
+    field: 'letterHeaderFontSize',
+    label: 'Cỡ chữ tiêu đề lớn (Richford)',
+    hint: 'Dòng "My love" đầu thiệp',
+    defaultSize: 46,
+    min: 28,
+    max: 68,
+    presets: [
+      { label: 'Nhỏ', size: 36 },
+      { label: 'Chuẩn', size: 46 },
+      { label: 'Lớn', size: 54 },
+      { label: 'Rất lớn', size: 62 },
+    ],
+  },
+  {
+    field: 'letterMetaFontSize',
+    label: 'Cỡ chữ thông tin cặp đôi',
+    hint: 'Tên hai bạn · Số ngày · Ngày yêu',
+    defaultSize: 13,
+    min: 10,
+    max: 20,
+    presets: [
+      { label: 'Nhỏ', size: 11 },
+      { label: 'Chuẩn', size: 13 },
+      { label: 'Lớn', size: 15 },
+      { label: 'Rất lớn', size: 17 },
+    ],
+  },
+  {
+    field: 'letterTitleFontSize',
+    label: 'Cỡ chữ lời mở đầu thiệp',
+    hint: 'Câu chào phía trên đoạn văn',
+    defaultSize: 16,
+    min: 12,
+    max: 28,
+    presets: [
+      { label: 'Nhỏ', size: 14 },
+      { label: 'Chuẩn', size: 16 },
+      { label: 'Lớn', size: 19 },
+      { label: 'Rất lớn', size: 22 },
+    ],
+  },
+  {
+    field: 'letterFontSize',
+    label: 'Cỡ chữ nội dung thiệp',
+    hint: 'Các đoạn tâm thư trên giấy kem',
+    defaultSize: 15,
+    min: 12,
+    max: 22,
+    presets: [
+      { label: 'Nhỏ', size: 13 },
+      { label: 'Chuẩn', size: 15 },
+      { label: 'Lớn', size: 17 },
+      { label: 'Rất lớn', size: 19 },
+    ],
+  },
+];
 
 export function CustomizeDrawer({
   open,
@@ -450,68 +523,72 @@ export function CustomizeDrawer({
                 />
               </label>
 
-              {/* KÍCH THƯỚC CHỮ NỘI DUNG THIỆP */}
-              <div className="rounded-xl border border-[#F8D6E0]/14 bg-[#1C122B] p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs font-semibold text-[#FAF3F5]">Cỡ chữ nội dung thiệp</span>
-                    <span className="text-[10px] text-[#D6BFC8]/70">(Bên trong trang giấy kem)</span>
-                  </div>
-                  <span className="font-num rounded-md bg-[#F472B6]/20 px-2 py-0.5 text-xs font-bold text-[#F472B6]">
-                    {data.letterFontSize || 15}px
-                  </span>
-                </div>
+              {/* KÍCH THƯỚC CHỮ CÁC THÀNH PHẦN TRONG THIỆP */}
+              <div className="space-y-3 pt-1">
+                {LETTER_FONT_SIZE_CONTROLS.map((ctrl) => {
+                  const currentSize = data[ctrl.field] ?? ctrl.defaultSize;
+                  return (
+                    <div
+                      key={ctrl.field}
+                      className="rounded-xl border border-[#F8D6E0]/14 bg-[#1C122B] p-3.5 space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="text-xs font-semibold text-[#FAF3F5]">{ctrl.label}</span>
+                          <p className="text-[10px] text-[#D6BFC8]/70">{ctrl.hint}</p>
+                        </div>
+                        <span className="font-num shrink-0 rounded-md bg-[#F472B6]/20 px-2 py-0.5 text-xs font-bold text-[#F472B6]">
+                          {currentSize}px
+                        </span>
+                      </div>
 
-                <div className="flex items-center gap-3">
-                  <span className="text-[11px] font-medium text-[#D6BFC8]">A-</span>
-                  <input
-                    type="range"
-                    min={12}
-                    max={22}
-                    step={1}
-                    value={data.letterFontSize || 15}
-                    onChange={(e) =>
-                      onUpdateData((prev) => ({
-                        ...prev,
-                        letterFontSize: Number(e.target.value),
-                      }))
-                    }
-                    className="twilight-slider h-1.5 flex-1 cursor-pointer rounded-lg accent-[#F472B6]"
-                  />
-                  <span className="text-[13px] font-medium text-[#D6BFC8]">A+</span>
-                </div>
+                      <div className="flex items-center gap-3">
+                        <span className="text-[11px] font-medium text-[#D6BFC8]">A-</span>
+                        <input
+                          type="range"
+                          min={ctrl.min}
+                          max={ctrl.max}
+                          step={1}
+                          value={currentSize}
+                          onChange={(e) =>
+                            onUpdateData((prev) => ({
+                              ...prev,
+                              [ctrl.field]: Number(e.target.value),
+                            }))
+                          }
+                          className="twilight-slider h-1.5 flex-1 cursor-pointer rounded-lg accent-[#F472B6]"
+                        />
+                        <span className="text-[13px] font-medium text-[#D6BFC8]">A+</span>
+                      </div>
 
-                {/* Quick preset buttons */}
-                <div className="flex items-center justify-between gap-1.5 pt-1">
-                  {[
-                    { label: 'Nhỏ', size: 13 },
-                    { label: 'Chuẩn', size: 15 },
-                    { label: 'Lớn', size: 17 },
-                    { label: 'Rất lớn', size: 19 },
-                  ].map((preset) => {
-                    const currentSize = data.letterFontSize || 15;
-                    const isActive = currentSize === preset.size;
-                    return (
-                      <button
-                        key={preset.size}
-                        type="button"
-                        onClick={() =>
-                          onUpdateData((prev) => ({
-                            ...prev,
-                            letterFontSize: preset.size,
-                          }))
-                        }
-                        className={`flex-1 rounded-lg py-1 text-center text-[11px] font-medium transition-all ${
-                          isActive
-                            ? 'bg-[#F472B6] text-white shadow-sm shadow-[#F472B6]/30'
-                            : 'bg-[#29173E] text-[#D6BFC8] hover:bg-[#341F4F] hover:text-[#FAF3F5]'
-                        }`}
-                      >
-                        {preset.label} ({preset.size})
-                      </button>
-                    );
-                  })}
-                </div>
+                      {/* Quick preset buttons */}
+                      <div className="flex items-center justify-between gap-1.5 pt-1">
+                        {ctrl.presets.map((preset) => {
+                          const isActive = currentSize === preset.size;
+                          return (
+                            <button
+                              key={preset.size}
+                              type="button"
+                              onClick={() =>
+                                onUpdateData((prev) => ({
+                                  ...prev,
+                                  [ctrl.field]: preset.size,
+                                }))
+                              }
+                              className={`flex-1 rounded-lg py-1 text-center text-[11px] font-medium transition-all ${
+                                isActive
+                                  ? 'bg-[#F472B6] text-white shadow-sm shadow-[#F472B6]/30'
+                                  : 'bg-[#29173E] text-[#D6BFC8] hover:bg-[#341F4F] hover:text-[#FAF3F5]'
+                              }`}
+                            >
+                              {preset.label} ({preset.size})
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -764,6 +841,11 @@ export function CustomizeDrawer({
                 <span className="text-xs font-medium text-[#D6BFC8]">Nguồn nhạc đang dùng</span>
                 <div className="space-y-2">
                   {[
+                    ...BUILTIN_MUSIC_TRACKS.map((track) => ({
+                      id: track.id as MusicSource,
+                      title: track.title,
+                      desc: track.subtitle,
+                    })),
                     {
                       id: 'custom' as MusicSource,
                       title: 'Bài hát do tôi tự chọn',
@@ -773,12 +855,12 @@ export function CustomizeDrawer({
                     },
                     {
                       id: 'sunset-box' as MusicSource,
-                      title: 'Nhạc hộp hoàng hôn (mặc định êm dịu)',
+                      title: 'Nhạc hộp hoàng hôn (nhạc chuông)',
                       desc: 'Giai điệu celesta ấm áp không cần tệp ngoài',
                     },
                     {
                       id: 'starlight-chime' as MusicSource,
-                      title: 'Đêm sao lắng đọng (mặc định êm dịu)',
+                      title: 'Đêm sao lắng đọng (nhạc chuông)',
                       desc: 'Hợp âm dương cầm nhẹ nhàng, thư thái',
                     },
                   ].map((item) => {

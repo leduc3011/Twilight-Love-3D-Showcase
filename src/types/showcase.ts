@@ -6,7 +6,16 @@ export interface MemoryItem {
   imageUrl: string;
 }
 
-export type MusicSource = 'custom' | 'sunset-box' | 'starlight-chime';
+export type BuiltinTrackId =
+  | 'track-3phai6dung'
+  | 'track-anhvanoday'
+  | 'track-thegioicuaanh';
+
+export type MusicSource =
+  | BuiltinTrackId
+  | 'custom'
+  | 'sunset-box'
+  | 'starlight-chime';
 
 export interface MusicConfig {
   source: MusicSource;
@@ -26,6 +35,9 @@ export interface LoveShowcaseData {
   letterTitle: string;
   letterBody: string;
   letterSignature: string;
+  letterHeaderFontSize?: number;
+  letterMetaFontSize?: number;
+  letterTitleFontSize?: number;
   letterFontSize?: number;
   memories: MemoryItem[];
   realmMemories?: Record<ShowcaseRealm, MemoryItem[]>;
